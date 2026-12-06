@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -2851,6 +2851,16 @@ namespace ZoneTool
 			this.menuSave.Click += delegate(object s, EventArgs e) { this.SaveConfigManual(); };
 			this.menuCompare = new ToolStripMenuItem();
 			this.menuCompare.Click += delegate(object s, EventArgs e) { this.CompareBackups(); };
+			this.menuClone = new ToolStripMenuItem();
+			this.menuClone.Click += delegate(object s, EventArgs e) { this.CloneFromReference(); };
+			this.menuBackupAll = new ToolStripMenuItem();
+			this.menuBackupAll.Click += delegate(object s, EventArgs e) { this.DoBackupAll(); };
+			this.menuSecured = new ToolStripMenuItem();
+			this.menuSecured.Click += delegate(object s, EventArgs e) { this.ShowSecuredPanel(); };
+			this.menuReset = new ToolStripMenuItem();
+			this.menuReset.Click += delegate(object s, EventArgs e) { this.DoEcuReset(); };
+			this.menuSearchAll = new ToolStripMenuItem();
+			this.menuSearchAll.Click += delegate(object s, EventArgs e) { this.SearchAllEcus(); };
 			this.menuProfiles = new ToolStripMenuItem();
 			ToolStripMenuItem pAcc = new ToolStripMenuItem("ACC + LPA");
 			pAcc.Click += delegate(object s, EventArgs e) { this.ApplyProfile("ACC", "ACC + LPA"); };
@@ -2861,7 +2871,12 @@ namespace ZoneTool
 			this.menuTools.DropDownItems.Add(this.menuView);
 			this.menuTools.DropDownItems.Add(this.menuExport);
 			this.menuTools.DropDownItems.Add(this.menuSave);
+			this.menuTools.DropDownItems.Add(this.menuBackupAll);
 			this.menuTools.DropDownItems.Add(this.menuCompare);
+			this.menuTools.DropDownItems.Add(this.menuClone);
+			this.menuTools.DropDownItems.Add(this.menuSearchAll);
+			this.menuTools.DropDownItems.Add(this.menuSecured);
+			this.menuTools.DropDownItems.Add(this.menuReset);
 			// Valmiit profiilit piilotettu valikosta (arvot epavarmoja / mahd. virheellisia). ApplyProfile + menuProfiles jaavat koodiin.
 			// this.menuTools.DropDownItems.Add(this.menuProfiles);
 			this.menuClassic = new ToolStripMenuItem();
@@ -2876,7 +2891,7 @@ namespace ZoneTool
 			this.menuTools.DropDownItems.Add(this.menuRestore);
 			this.menuTools.DropDownItems.Add(this.menuRip);
 			menuStrip.Items.Add(this.menuTools);
-			this.pnlFields = new FlowLayoutPanel
+			this.pnlFields = new DBFlowPanel
 			{
 				Dock = DockStyle.Fill,
 				AutoScroll = true,
@@ -3144,6 +3159,11 @@ namespace ZoneTool
 				if (this.menuExport != null) { this.menuExport.Text = (this.lang == "fi") ? "Vie luettu konfiguraatio (.txt)" : "Export read config (.txt)"; }
 				if (this.menuSave != null) { this.menuSave.Text = (this.lang == "fi") ? "Tallenna konfiguraatio (.csv backup)" : "Save configuration (.csv backup)"; }
 				if (this.menuCompare != null) { this.menuCompare.Text = (this.lang == "fi") ? "Vertaa varmuuskopioita" : "Compare backups"; }
+				if (this.menuClone != null) { this.menuClone.Text = (this.lang == "fi") ? "Kloonaa referenssidumpista…" : "Clone from reference dump…"; }
+				if (this.menuBackupAll != null) { this.menuBackupAll.Text = (this.lang == "fi") ? "Varmuuskopioi koko auto" : "Full-vehicle backup"; }
+				if (this.menuSecured != null) { this.menuSecured.Text = (this.lang == "fi") ? "Suojaus / jäljitettävyys (2901/2104…)" : "Secured / traceability (2901/2104…)"; }
+				if (this.menuReset != null) { this.menuReset.Text = (this.lang == "fi") ? "Buuttaa valittu ECU" : "Reboot selected ECU"; }
+				if (this.menuSearchAll != null) { this.menuSearchAll.Text = (this.lang == "fi") ? "Hae zoneja kaikista ECU:ista…" : "Search zones across ECUs…"; }
 			}
 			if ((this.trans == null || !this.trans.IsOpen) && !this.busy)
 			{
@@ -4133,6 +4153,16 @@ namespace ZoneTool
 									list.Add(zoneView);
 								}
 							}
+							this.securedIds = new List<string>(); this.securedMod = null;
+							try
+							{
+								if (!Module.IsKwp2004(mod.Id))
+								{
+									string sec = this.ReadZone("2104", 1500);
+									if (sec != null) { this.securedIds = this.SecuredIdsFromHex(sec); this.securedMod = mod; this.L((this.lang == "fi") ? ("Suojattuja zoneja (2104): " + this.securedIds.Count) : ("Secured zones (2104): " + this.securedIds.Count)); }
+								}
+							}
+							catch { }
 							this.Tx((this.curMod != null && (Module.IsKwp2004(this.curMod.Id))) ? "1081" : "1001", 300);
 						}
 					}
@@ -4420,6 +4450,7 @@ namespace ZoneTool
 		{
 			if (this.pnlFields != null)
 			{
+				this.pnlFields.BeginUpdate();
 				this.pnlFields.SuspendLayout();
 				this.pnlFields.Controls.Clear();
 				if (this.views == null || this.views.Count == 0)
@@ -4635,6 +4666,7 @@ namespace ZoneTool
 					this.pnlFields.Controls.Add(hideNote);
 				}
 				this.pnlFields.ResumeLayout();
+				this.pnlFields.EndUpdate();
 			}
 		}
 
@@ -4788,7 +4820,309 @@ namespace ZoneTool
 				this.L((fi ? "Konfiguraatio tallennettu: " : "Configuration saved: ") + p);
 				MessageBox.Show((fi ? "Konfiguraatio tallennettu (palautettavissa Palauta-toiminnolla):\n\n" : "Configuration saved (restorable via Restore):\n\n") + p, fi ? "Tallennettu" : "Saved");
 			}
-			catch (Exception ex) { MessageBox.Show((fi ? "Tallennus epäonnistui: " : "Save failed: ") + ex.Message); }
+			catch (Exception ex) { MessageBox.Show((fi ? "Tallennus epÃ¤onnistui: " : "Save failed: ") + ex.Message); }
+		}
+
+		// ---- v1.11 write-path helpers --------------------------------------------------
+
+		// Cached secured-zone list (2104) from the last read, and the module it belongs to.
+		private List<string> securedIds = new List<string>();
+		private Module securedMod;
+
+		// Parse a 2104 secured-config payload (concatenated 2-byte zone IDs) into 4-char IDs.
+		private List<string> SecuredIdsFromHex(string hex)
+		{
+			List<string> ids = new List<string>();
+			if (string.IsNullOrEmpty(hex)) { return ids; }
+			hex = hex.Replace(" ", "").ToUpper();
+			for (int i = 0; i + 4 <= hex.Length; i += 4)
+			{
+				string id = hex.Substring(i, 4);
+				if (id != "0000" && id != "FFFF" && !ids.Contains(id)) { ids.Add(id); }
+			}
+			return ids;
+		}
+
+		// Decoded field-level diff between a zone's current bytes and proposed new bytes.
+		// Returns "field: old -> new" only for fields whose decoded meaning actually changes.
+		private List<string> DecodeZoneDiff(ZoneView v, byte[] newBytes)
+		{
+			List<string> diffs = new List<string>();
+			if (v == null || v.Zone == null || v.Zone.Fields == null) { return diffs; }
+			int off = (this.curMod != null) ? this.curMod.ByteOffset : 0;
+			foreach (Field f in v.Zone.Fields)
+			{
+				if (f.ByteStart + off >= v.Bytes.Length || f.ByteStart + off >= newBytes.Length) { continue; }
+				string a = this.DecodeField(this.curMod, f, v.Bytes);
+				string b = this.DecodeField(this.curMod, f, newBytes);
+				if (a != b) { diffs.Add(f.L(this.lang) + ": " + a + " -> " + b); }
+			}
+			return diffs;
+		}
+
+		// DTC count within an already-open session (for auto-verify). -1 on error.
+		private int DtcCountInSession()
+		{
+			try
+			{
+				string r = this.Tx((this.curMod != null && Module.IsKwp2004(this.curMod.Id)) ? "17FF00" : "19020C", 1500);
+				return this.DtcDecode(r).Count;
+			}
+			catch { return -1; }
+		}
+
+		// Append one write to the persistent audit trail: logs\changelog_<VIN>.csv.
+		private void AppendChangeLog(Module mod, string id, string oldHex, string newHex, string result)
+		{
+			try
+			{
+				string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "logs");
+				Directory.CreateDirectory(dir);
+				string path = Path.Combine(dir, "changelog_" + this.SafeVin() + ".csv");
+				bool header = !File.Exists(path);
+				StringBuilder sb = new StringBuilder();
+				if (header) { sb.AppendLine("Timestamp;VIN;ECU;Zone;Old;New;Result"); }
+				sb.AppendLine(string.Join(";", new string[]
+				{
+					DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+					this.vin ?? "",
+					(mod != null) ? mod.Id : "",
+					id, oldHex, newHex, result
+				}));
+				File.AppendAllText(path, sb.ToString(), new UTF8Encoding(false));
+			}
+			catch { }
+		}
+
+		// ---- v1.11 Tools: ECU reset, full backup, secured panel, search, clone -----------
+
+		// Generalised ECU reset for the currently selected ECU (soft/key-off/hard fallbacks).
+		private void DoEcuReset()
+		{
+			if (!this.Need()) { return; }
+			bool fi = this.lang == "fi";
+			if (this.curMod == null) { MessageBox.Show(fi ? "Valitse ECU." : "Select an ECU."); return; }
+			if (MessageBox.Show((fi ? "Buutataanko " : "Reboot ") + this.curMod.Id + "?", "ECU reset", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) { return; }
+			try
+			{
+				this.trans.SelectEcu(this.curMod.Tx, this.curMod.Rx);
+				this.Tx(Module.IsKwp2004(this.curMod.Id) ? "10C0" : "1003", 1500);
+				string[] subs = new string[] { "1103", "1101", "1102" };
+				bool done = false;
+				foreach (string s in subs)
+				{
+					string r = this.Tx(s, 3000);
+					if (r != null && r.Contains("51" + s.Substring(2))) { this.L(this.curMod.Id + " ECUReset " + s + " -> " + r); done = true; break; }
+					this.L("ECUReset " + s + " -> " + r);
+				}
+				this.Tx(Module.IsKwp2004(this.curMod.Id) ? "1081" : "1001", 300);
+				MessageBox.Show(done ? (fi ? "ECU buuttaa." : "ECU rebooting.") : (fi ? "ECUReset ei onnistunut (ks. loki)." : "ECUReset failed (see log)."));
+			}
+			catch (Exception ex) { this.L("VIRHE reset: " + ex.Message); }
+		}
+
+		// Full-vehicle backup: read every shown ECU and save each to backup\<VIN>\<ECU>.
+		private void DoBackupAll()
+		{
+			if (!this.Need()) { return; }
+			bool fi = this.lang == "fi";
+			List<Module> mods = (this.shown != null && this.shown.Count > 0) ? new List<Module>(this.shown) : new List<Module>(Data.Modules);
+			if (mods.Count == 0) { MessageBox.Show(fi ? "Ei moduuleja." : "No modules."); return; }
+			if (MessageBox.Show((fi ? "Luetaan ja varmuuskopioidaan kaikki " : "Read and back up all ") + mods.Count + (fi ? " moduulia. Voi kest\u00e4\u00e4. Jatketaanko?" : " modules. This can take a while. Continue?"), fi ? "Koko auton backup" : "Full-vehicle backup", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) { return; }
+			this.busy = true; this.SetButtons(false);
+			new Thread(delegate()
+			{
+				int ok = 0; int tot = 0;
+				foreach (Module m in mods)
+				{
+					tot++;
+					this.Status(string.Concat(new object[] { "Backup ", tot, "/", mods.Count, "  ", m.Id }));
+					try
+					{
+						this.trans.SelectEcu(m.Tx, m.Rx);
+						if (!this.Tx(Module.IsKwp2004(m.Id) ? "10C0" : "1003", 1200).Contains(Module.IsKwp2004(m.Id) ? "50C0" : "5003")) { this.L("SKIP " + m.Id + " (ei vastaa)."); continue; }
+						List<KeyValuePair<string, string>> rows = new List<KeyValuePair<string, string>>();
+						foreach (Zone z in m.Zones) { string hex = this.ReadZone(z.Id, 600); if (hex != null) { rows.Add(new KeyValuePair<string, string>(z.Id, hex)); } }
+						this.Tx(Module.IsKwp2004(m.Id) ? "1081" : "1001", 200);
+						if (rows.Count > 0) { string path = this.SaveBackupRows(m, rows); ok++; this.L("BACKUP " + m.Id + " -> " + rows.Count + " zonea: " + path); }
+						else { this.L("SKIP " + m.Id + " (0 zonea)."); }
+					}
+					catch (Exception ex) { this.L("VIRHE backup " + m.Id + ": " + ex.Message); }
+				}
+				this.BeginInvoke(new Action(delegate()
+				{
+					this.busy = false; this.SetButtons(true);
+					MessageBox.Show((fi ? "Koko auton backup valmis: " : "Full-vehicle backup done: ") + ok + "/" + mods.Count + (fi ? " moduulia." : " modules."));
+				}));
+			}) { IsBackground = true }.Start();
+		}
+
+		// Secured / traceability panel: decode 2901 / C000 / 2104 / 2105 for the current ECU.
+		private void ShowSecuredPanel()
+		{
+			if (!this.Need()) { return; }
+			bool fi = this.lang == "fi";
+			if (this.curMod == null || Module.IsKwp2004(this.curMod.Id)) { MessageBox.Show(fi ? "Vain UDS-ECU:t." : "UDS ECUs only."); return; }
+			try
+			{
+				if (!this.OpenSession()) { return; }
+				string z2901 = this.ReadZone("2901", 1200);
+				string zC000 = this.ReadZone("C000", 1200);
+				string z2104 = this.ReadZone("2104", 1500);
+				string z2105 = this.ReadZone("2105", 1500);
+				this.Tx("1001", 300);
+				List<string> lines = new List<string>();
+				lines.Add("ECU: " + this.curMod.Id + "  (" + this.curMod.Name + ")");
+				if (!string.IsNullOrEmpty(this.vin)) { lines.Add("VIN: " + this.vin); }
+				lines.Add("");
+				lines.Add("2901 (traceability): " + (z2901 ?? "-"));
+				lines.Add("C000 (write counter): " + (zC000 ?? "-"));
+				lines.Add("");
+				List<string> sec = this.SecuredIdsFromHex(z2104);
+				lines.Add("2104 (secured list): " + sec.Count + (fi ? " zonea" : " zones"));
+				lines.Add("   " + string.Join(" ", sec.ToArray()));
+				lines.Add("");
+				lines.Add("2105 (signed mirror): " + ((z2105 != null) ? (z2105.Length + " hex") : "-"));
+				this.ShowReport(fi ? "Suojaus / j\u00e4ljitett\u00e4vyys" : "Secured / traceability", lines, this.curMod.Id + "_secured.txt");
+			}
+			catch (Exception ex) { this.L("VIRHE secured: " + ex.Message); }
+		}
+
+		// Offline search of zone/field names across every ECU in the loaded map.
+		private void SearchAllEcus()
+		{
+			bool fi = this.lang == "fi";
+			string q = this.PromptText(fi ? "Hae zoneja/kentti\u00e4 kaikista ECU:ista:" : "Search zones/fields across all ECUs:", "");
+			if (string.IsNullOrEmpty(q)) { return; }
+			q = q.Trim().ToLower();
+			List<string> lines = new List<string>();
+			int hits = 0;
+			foreach (Module m in Data.Modules)
+			{
+				foreach (Zone z in m.Zones)
+				{
+					bool zoneHit = (z.Id ?? "").ToLower().Contains(q) || (z.Name ?? "").ToLower().Contains(q);
+					List<string> fh = new List<string>();
+					foreach (Field f in z.Fields) { if (f.L(this.lang).ToLower().Contains(q)) { fh.Add(f.L(this.lang)); } }
+					if (zoneHit || fh.Count > 0) { hits++; lines.Add(m.Id + "  " + z.Id + "  " + z.Name); foreach (string s in fh) { lines.Add("      - " + s); } }
+				}
+			}
+			if (lines.Count == 0) { lines.Add(fi ? "Ei osumia." : "No matches."); }
+			else { lines.Insert(0, (fi ? "Osumia: " : "Matches: ") + hits); lines.Insert(1, ""); }
+			this.ShowReport((fi ? "Haku kaikista ECU:ista: " : "Search across ECUs: ") + q, lines, "search.txt");
+		}
+
+		// Clone selected zones from a reference car dump (CSV) into the current ECU.
+		// Shows a checklist with decoded old->new per differing zone; writes only the picked
+		// ones, guarded + verified + logged. Secured zones are unchecked by default.
+		private void CloneFromReference()
+		{
+			bool fi = this.lang == "fi";
+			if (!this.Need()) { return; }
+			if (this.curMod == null || this.views == null || this.views.Count == 0) { MessageBox.Show(fi ? "Lue ensin nykyinen ECU." : "Read the current ECU first."); return; }
+			string file;
+			using (OpenFileDialog ofd = new OpenFileDialog())
+			{
+				string bdir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "backup");
+				if (Directory.Exists(bdir)) { ofd.InitialDirectory = bdir; }
+				ofd.Filter = "Backup CSV|*.csv|All files|*.*";
+				if (ofd.ShowDialog(this) != DialogResult.OK) { return; }
+				file = ofd.FileName;
+			}
+			string ecuId = null;
+			Dictionary<string, string> refRows = new Dictionary<string, string>();
+			try
+			{
+				foreach (string raw in File.ReadAllLines(file))
+				{
+					string line = raw.Trim(); if (line.Length == 0) { continue; }
+					string[] a = line.Split(new char[] { ';' });
+					if (a.Length >= 2 && (a[0].Equals("ECU", StringComparison.OrdinalIgnoreCase) || a[0].Equals("Module", StringComparison.OrdinalIgnoreCase))) { ecuId = a[1].Split(new char[] { ' ' })[0].Trim(); }
+					else if (a.Length == 2 && Regex.IsMatch(a[0].Trim(), "^[0-9A-Fa-f]{3,4}$") && Regex.IsMatch(a[1].Trim(), "^[0-9A-Fa-f]+$")) { refRows[a[0].Trim().ToUpper()] = a[1].Trim().ToUpper(); }
+				}
+			}
+			catch (Exception ex) { MessageBox.Show("CSV: " + ex.Message); return; }
+			if (ecuId == null || refRows.Count == 0) { MessageBox.Show(fi ? "Backup-tiedostoa ei tunnistettu." : "Not a recognised backup file."); return; }
+			if (!ecuId.Equals(this.curMod.Id, StringComparison.OrdinalIgnoreCase))
+			{
+				if (MessageBox.Show((fi ? "Viitedumppi on ECU:lle " : "Reference dump is for ECU ") + ecuId + (fi ? ", nykyinen on " : ", current is ") + this.curMod.Id + (fi ? ". Jatketaanko silti?" : ". Continue anyway?"), fi ? "Eri ECU" : "Different ECU", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) { return; }
+			}
+			List<ZoneView> cand = new List<ZoneView>();
+			List<string> refVals = new List<string>();
+			List<string> labels = new List<string>();
+			List<bool> secFlags = new List<bool>();
+			foreach (ZoneView v in this.views)
+			{
+				if (v.Zone == null) { continue; }
+				string id = v.Zone.Id.ToUpper();
+				string rv;
+				if (!refRows.TryGetValue(id, out rv)) { continue; }
+				if (rv.Equals(v.OrigHex, StringComparison.OrdinalIgnoreCase)) { continue; }
+				if (rv.Length != v.OrigHex.Length) { continue; }
+				bool sec = this.securedMod == this.curMod && this.securedIds != null && this.securedIds.Contains(id);
+				string diff = "";
+				try { List<string> dd = this.DecodeZoneDiff(v, Hex.ToBytes(rv)); if (dd.Count > 0) { diff = string.Join("; ", dd.ToArray()); } } catch { }
+				cand.Add(v); refVals.Add(rv); secFlags.Add(sec);
+				labels.Add((sec ? "[SEC] " : "") + id + "  " + v.OrigHex + " -> " + rv + (diff.Length > 0 ? ("   (" + diff + ")") : ""));
+			}
+			if (cand.Count == 0) { MessageBox.Show(fi ? "Ei eroja viitedumppiin (tai eri koko)." : "No differences vs the reference (or size mismatch)."); return; }
+			List<int> chosen = this.PickFromChecklist(fi ? "Valitse kloonattavat zonet referenssist\u00e4" : "Select zones to clone from the reference", labels, secFlags);
+			if (chosen == null || chosen.Count == 0) { return; }
+			List<KeyValuePair<string, string>> writes = new List<KeyValuePair<string, string>>();
+			bool anySec = false;
+			foreach (int i in chosen) { writes.Add(new KeyValuePair<string, string>(cand[i].Zone.Id, refVals[i])); if (secFlags[i]) { anySec = true; } }
+			if (anySec && MessageBox.Show(fi ? "Valinnassa on SUOJATTUJA zoneja (2104). Jatketaanko?" : "Selection includes SECURED zones (2104). Continue?", fi ? "Suojatut zonet" : "Secured zones", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) { return; }
+			try { string bpath = this.SaveBackup(); this.L((fi ? "Varmuuskopio: " : "Backup: ") + bpath); }
+			catch (Exception ex) { MessageBox.Show((fi ? "Varmuuskopio ep\u00e4onnistui: " : "Backup failed: ") + ex.Message + (fi ? "\nKloonaus peruttu." : "\nClone aborted.")); return; }
+			try
+			{
+				if (!this.OpenSession()) { return; }
+				bool kwpSec = this.curMod.Zones.Count > 0 && this.curMod.Zones[0].Id.Length == 2;
+				string seed = this.Tx(kwpSec ? "2783" : "2703", 800);
+				int si = seed.IndexOf(kwpSec ? "6783" : "6703");
+				if (si < 0) { this.Tx(Module.IsKwp2004(this.curMod.Id) ? "1081" : "1001", 300); this.L("VIRHE: no seed."); return; }
+				string key = Sk.Key(this.curMod.Key, Hex.ToBytes(seed.Substring(si + 4, 8)));
+				if (!this.Tx((kwpSec ? "2784" : "2704") + key, 800).Contains(kwpSec ? "6784" : "6704")) { this.Tx(Module.IsKwp2004(this.curMod.Id) ? "1081" : "1001", 300); this.L("VIRHE: unlock rejected."); return; }
+				int ok = 0;
+				foreach (KeyValuePair<string, string> w in writes)
+				{
+					string id = w.Key;
+					ZoneView lv = this.views.FirstOrDefault((ZoneView z) => z.Zone.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+					string live = this.ReadZone(id, 800);
+					if (live == null || (lv != null && !live.Equals(lv.OrigHex, StringComparison.OrdinalIgnoreCase))) { this.L("GUARD " + id + " muuttunut - ohitettu."); this.AppendChangeLog(this.curMod, id, (lv != null ? lv.OrigHex : ""), w.Value, "CLONE-GUARD-SKIP:" + live); continue; }
+					if (!this.Tx((id.Length == 2 ? "3B" : "2E") + id + w.Value, 2000).Contains((id.Length == 2 ? "7B" : "6E") + id)) { this.L("VIRHE " + id + ": write rejected."); this.AppendChangeLog(this.curMod, id, live, w.Value, "CLONE-REJECTED"); continue; }
+					string vr = this.ReadZone(id, 800);
+					if (vr != null && vr.Equals(w.Value, StringComparison.OrdinalIgnoreCase)) { ok++; if (lv != null) { lv.OrigHex = vr; lv.Bytes = Hex.ToBytes(vr); } this.L("CLONE OK " + id + " -> " + w.Value); this.AppendChangeLog(this.curMod, id, live, w.Value, "CLONE-OK"); if (this.curMod.Trace == "yes" || this.curMod.Trace == "try") { this.Tx("2E2901FD000000010101", 2000); } }
+					else { this.L("TARKISTA " + id + ": " + vr); this.AppendChangeLog(this.curMod, id, live, w.Value, "CLONE-VERIFY-FAIL:" + vr); }
+				}
+				this.Tx(Module.IsKwp2004(this.curMod.Id) ? "1081" : "1001", 300);
+				this.Render();
+				MessageBox.Show((fi ? "Kloonattu " : "Cloned ") + ok + "/" + writes.Count + (fi ? " zonea." : " zones."));
+			}
+			catch (Exception ex) { try { this.Tx(Module.IsKwp2004(this.curMod.Id) ? "1081" : "1001", 300); } catch { } this.L("VIRHE clone: " + ex.Message); }
+		}
+
+		// Generic checklist picker. Returns chosen 0-based indices, or null if cancelled.
+		private List<int> PickFromChecklist(string title, List<string> items, List<bool> secFlags)
+		{
+			List<int> result = null;
+			bool fi = this.lang == "fi";
+			Form f = new Form { Text = title, Width = 860, Height = 560, StartPosition = FormStartPosition.CenterParent, Font = this.Font, BackColor = Theme.Bg, ForeColor = Theme.Text };
+			CheckedListBox clb = new CheckedListBox { Dock = DockStyle.Fill, Font = Theme.Mono(9f), BackColor = Theme.Panel, ForeColor = Theme.Text, BorderStyle = BorderStyle.None, CheckOnClick = true, HorizontalScrollbar = true };
+			for (int i = 0; i < items.Count; i++) { clb.Items.Add(items[i], !(secFlags != null && i < secFlags.Count && secFlags[i])); }
+			Panel bar = new Panel { Dock = DockStyle.Bottom, Height = 46, BackColor = Theme.Bg };
+			Button ball = new Button { Left = 8, Top = 9, Width = 120, Height = 28, Text = fi ? "Valitse kaikki" : "Select all" };
+			Button bnone = new Button { Left = 134, Top = 9, Width = 120, Height = 28, Text = fi ? "Tyhjenn\u00e4" : "Clear" };
+			Button bok = new Button { Left = 600, Top = 9, Width = 110, Height = 28, Text = "OK", DialogResult = DialogResult.OK };
+			Button bcancel = new Button { Left = 716, Top = 9, Width = 110, Height = 28, Text = fi ? "Peruuta" : "Cancel", DialogResult = DialogResult.Cancel };
+			Theme.Btn(ball, Theme.Card, Theme.Text); Theme.Btn(bnone, Theme.Card, Theme.Text); Theme.Btn(bok, Theme.Green, Color.White); Theme.Btn(bcancel, Theme.Card, Theme.Text);
+			ball.Click += delegate(object s2, EventArgs e2) { for (int i = 0; i < clb.Items.Count; i++) { clb.SetItemChecked(i, true); } };
+			bnone.Click += delegate(object s2, EventArgs e2) { for (int i = 0; i < clb.Items.Count; i++) { clb.SetItemChecked(i, false); } };
+			bar.Controls.Add(ball); bar.Controls.Add(bnone); bar.Controls.Add(bok); bar.Controls.Add(bcancel);
+			f.Controls.Add(clb); f.Controls.Add(bar); f.AcceptButton = bok; f.CancelButton = bcancel;
+			if (f.ShowDialog(this) == DialogResult.OK) { result = new List<int>(); foreach (int idx in clb.CheckedIndices) { result.Add(idx); } }
+			f.Dispose();
+			return result;
 		}
 
 		// Token: 0x06000092 RID: 146 RVA: 0x0000A2D0 File Offset: 0x000084D0
@@ -4825,24 +5159,57 @@ namespace ZoneTool
 					}
 					else
 					{
+						// VIN lock: refuse the write if the read config carries an F190 VIN that differs
+						// from the connected car (guards against writing a config read from another car).
+						try
+						{
+							ZoneView f190v = this.views.FirstOrDefault((ZoneView zv) => zv.Zone != null && zv.Zone.Id == "F190");
+							if (f190v != null && this.IsValidVin(this.vin))
+							{
+								string cfgVin = MainForm.AsciiOf(f190v.Bytes);
+								if (this.IsValidVin(cfgVin) && !string.Equals(cfgVin, this.vin, StringComparison.OrdinalIgnoreCase))
+								{
+									MessageBox.Show((this.lang == "fi") ? ("VIN-lukko: luetun konfiguraation VIN (" + cfgVin + ") ei t\u00e4sm\u00e4\u00e4 auton VINiin (" + this.vin + ").\n\nKirjoitus estetty. Lue konfiguraatio uudelleen t\u00e4st\u00e4 autosta.") : ("VIN lock: the read config's VIN (" + cfgVin + ") does not match the connected car (" + this.vin + ").\n\nWrite blocked. Re-read the configuration from this car."), (this.lang == "fi") ? "VIN-lukko" : "VIN lock", MessageBoxButtons.OK, MessageBoxIcon.Stop);
+									return;
+								}
+							}
+						}
+						catch { }
 						StringBuilder stringBuilder = new StringBuilder();
 						if (!this.curMod.Verified)
 						{
 							stringBuilder.AppendLine((this.lang == "fi") ? "! T\u00e4m\u00e4n ECU:n avainta EI ole varmistettu autolla - kirjoitus voi ep\u00e4onnistua (avaus hyl\u00e4t\u00e4\u00e4n). Lukeminen on turvallista.\n" : "! This ECU's key is NOT car-verified - write may fail (unlock rejected). Reading is safe.\n");
 						}
+						bool anySecured = false;
 						foreach (KeyValuePair<ZoneView, string> keyValuePair in list)
 						{
+							string zid0 = keyValuePair.Key.Zone.Id;
+							bool sec = this.securedMod == this.curMod && this.securedIds != null && this.securedIds.Contains(zid0.ToUpper());
+							if (sec) { anySecured = true; }
 							stringBuilder.AppendLine(string.Concat(new string[]
 							{
-								keyValuePair.Key.Zone.Id,
+								sec ? "[SEC] " : "",
+								zid0,
 								":  ",
 								keyValuePair.Key.OrigHex,
 								"  ->  ",
 								keyValuePair.Value
 							}));
+							try
+							{
+								byte[] nb = Hex.ToBytes(keyValuePair.Value);
+								foreach (string d in this.DecodeZoneDiff(keyValuePair.Key, nb)) { stringBuilder.AppendLine("        " + d); }
+							}
+							catch { }
+						}
+						if (anySecured)
+						{
+							stringBuilder.AppendLine();
+							stringBuilder.AppendLine((this.lang == "fi") ? "[SEC] = suojattu zone (2104-listalla). Virheellinen arvo voi lukita toiminnon." : "[SEC] = secured zone (in the 2104 list). A wrong value may lock the function.");
 						}
 						if (MessageBox.Show(((this.lang == "fi") ? "Kirjoitetaanko n\u00e4m\u00e4 zonet?\n\n" : "Write these zones?\n\n") + stringBuilder, (this.lang == "fi") ? "Vahvista" : "Confirm", MessageBoxButtons.YesNo, MessageBoxIcon.Exclamation) == DialogResult.Yes)
 						{
+							if (anySecured && MessageBox.Show((this.lang == "fi") ? "T\u00e4m\u00e4 kirjoitus koskee SUOJATTUJA zoneja (2104). Jatketaanko?" : "This write touches SECURED zones (2104). Continue?", (this.lang == "fi") ? "Suojatut zonet" : "Secured zones", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) { return; }
 							try
 							{
 								string str = this.SaveBackup();
@@ -4875,6 +5242,10 @@ namespace ZoneTool
 										}
 										else
 										{
+											List<KeyValuePair<string, string>> preWrite = new List<KeyValuePair<string, string>>();
+											foreach (KeyValuePair<ZoneView, string> kv0 in list) { preWrite.Add(new KeyValuePair<string, string>(kv0.Key.Zone.Id, kv0.Key.OrigHex)); }
+											int preDtc = this.DtcCountInSession();
+											List<string> changedIds = new List<string>();
 											int num2 = 0;
 											foreach (KeyValuePair<ZoneView, string> keyValuePair in list)
 											{
@@ -4894,10 +5265,12 @@ namespace ZoneTool
 														zoneView.OrigHex,
 														" - ohitettu."
 													}));
+													this.AppendChangeLog(this.curMod, id, zoneView.OrigHex, text, "GUARD-SKIP:" + text3);
 												}
 												else if (!this.Tx((((id).Length == 2) ? "3B" : "2E") + id + text, 2000).Contains((((id).Length == 2) ? "7B" : "6E") + id))
 												{
 													this.L("VIRHE " + id + ": kirjoitus hyl\u00e4tty.");
+													this.AppendChangeLog(this.curMod, id, zoneView.OrigHex, text, "REJECTED");
 												}
 												else
 												{
@@ -4924,6 +5297,8 @@ namespace ZoneTool
 													}
 													if (flag)
 													{
+														this.AppendChangeLog(this.curMod, id, zoneView.OrigHex, text, "OK");
+														changedIds.Add(id);
 														zoneView.OrigHex = text;
 														zoneView.Bytes = Hex.ToBytes(text);
 														num2++;
@@ -4932,7 +5307,31 @@ namespace ZoneTool
 													else
 													{
 														this.L("TARKISTA " + id + ": " + text4);
+														this.AppendChangeLog(this.curMod, id, zoneView.OrigHex, text, "VERIFY-FAIL:" + text4);
 													}
+												}
+											}
+											// Auto-verify: if any zone failed to verify or new DTCs appeared, offer to roll back.
+											int postDtc = this.DtcCountInSession();
+											bool verifyFail = num2 < list.Count;
+											bool dtcRose = preDtc >= 0 && postDtc > preDtc;
+											if (changedIds.Count > 0 && (verifyFail || dtcRose))
+											{
+												string rbMsg = (this.lang == "fi") ? "Kirjoituksen j\u00e4lkeen havaittiin ongelma:\n" : "A problem was detected after the write:\n";
+												if (verifyFail) { rbMsg += (this.lang == "fi") ? ("- osa zoneista ei verifioitunut (" + num2 + "/" + list.Count + ").\n") : ("- some zones did not verify (" + num2 + "/" + list.Count + ").\n"); }
+												if (dtcRose) { rbMsg += (this.lang == "fi") ? ("- uusia vikakoodeja (DTC " + preDtc + " -> " + postDtc + ").\n") : ("- new DTCs appeared (DTC " + preDtc + " -> " + postDtc + ").\n"); }
+												rbMsg += (this.lang == "fi") ? "\nPalautetaanko kirjoitetut zonet alkuper\u00e4isiin arvoihin?" : "\nRoll the written zones back to their original values?";
+												if (MessageBox.Show(rbMsg, (this.lang == "fi") ? "Automaattinen palautus" : "Auto rollback", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+												{
+													int rbOk = 0;
+													foreach (KeyValuePair<string, string> pw in preWrite)
+													{
+														if (!changedIds.Contains(pw.Key)) { continue; }
+														string back = this.Tx((((pw.Key).Length == 2) ? "3B" : "2E") + pw.Key + pw.Value, 2000);
+														if (back != null && back.Contains((((pw.Key).Length == 2) ? "7B" : "6E") + pw.Key)) { rbOk++; this.AppendChangeLog(this.curMod, pw.Key, "(rollback)", pw.Value, "ROLLBACK-OK"); this.L("ROLLBACK " + pw.Key + " -> " + pw.Value); }
+														else { this.AppendChangeLog(this.curMod, pw.Key, "(rollback)", pw.Value, "ROLLBACK-FAIL"); this.L("ROLLBACK FAIL " + pw.Key + ": " + back); }
+													}
+													MessageBox.Show(((this.lang == "fi") ? "Palautettu " : "Rolled back ") + rbOk + "/" + changedIds.Count + ((this.lang == "fi") ? " zonea. Lue konfiguraatio uudelleen." : " zones. Re-read the configuration."));
 												}
 											}
 											this.Tx((this.curMod != null && (Module.IsKwp2004(this.curMod.Id))) ? "1081" : "1001", 300);
@@ -5876,7 +6275,28 @@ int num = r.IndexOf("5902");
 		private ComboBox cbModule;
 
 		// Token: 0x04000043 RID: 67
-		private FlowLayoutPanel pnlFields;
+		private DBFlowPanel pnlFields;
+
+		// Double-buffered FlowLayoutPanel with WM_SETREDRAW batch updates. Rendering ~300
+		// zones used to add hundreds of child controls one by one, each triggering a paint
+		// + relayout (seconds of flicker). BeginUpdate/EndUpdate suppress painting for the
+		// whole rebuild and repaint once at the end; DoubleBuffered removes the flicker.
+		private sealed class DBFlowPanel : FlowLayoutPanel
+		{
+			[DllImport("user32.dll")]
+			private static extern int SendMessage(IntPtr hWnd, int msg, bool wParam, int lParam);
+			private const int WM_SETREDRAW = 11;
+			public DBFlowPanel() { this.DoubleBuffered = true; }
+			public void BeginUpdate()
+			{
+				if (this.IsHandleCreated) { SendMessage(this.Handle, WM_SETREDRAW, false, 0); }
+			}
+			public void EndUpdate()
+			{
+				if (this.IsHandleCreated) { SendMessage(this.Handle, WM_SETREDRAW, true, 0); }
+				this.Invalidate(true);
+			}
+		}
 
 		// Token: 0x04000044 RID: 68
 		private TextBox txtLog;
@@ -5991,6 +6411,16 @@ int num = r.IndexOf("5902");
 			private ToolStripMenuItem menuSave;
 
 			private ToolStripMenuItem menuCompare;
+
+			private ToolStripMenuItem menuClone;
+
+			private ToolStripMenuItem menuBackupAll;
+
+			private ToolStripMenuItem menuSecured;
+
+			private ToolStripMenuItem menuReset;
+
+			private ToolStripMenuItem menuSearchAll;
 
 		private string PromptText(string label, string def)
 		{
