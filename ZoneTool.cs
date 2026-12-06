@@ -4392,6 +4392,13 @@ namespace ZoneTool
 					BorderStyle = BorderStyle.FixedSingle
 				};
 			}
+			// Record the control's initial state so BuildNewHex can tell a user edit from an
+			// unchanged field. This prevents enum values that are not in the options list
+			// (e.g. 2468 traction-chain type = 02 with only 00/01 defined) from being silently
+			// rewritten to option 0 and dragged into the write set.
+			if (control is CheckBox) { control.Tag = ((CheckBox)control).Checked; }
+			else if (control is ComboBox) { control.Tag = ((ComboBox)control).SelectedIndex; }
+			else if (control is TextBox) { control.Tag = ((TextBox)control).Text.Trim(); }
 			control.Left = left;
 			return control;
 		}
@@ -4678,16 +4685,20 @@ namespace ZoneTool
 					if (control is CheckBox)
 					{
 						CheckBox checkBox = (CheckBox)control;
+						if (checkBox.Tag is bool && (bool)checkBox.Tag == checkBox.Checked) { continue; }
 						num2 = (Convert.ToInt32(checkBox.Checked ? field.Options[1].Val : field.Options[0].Val, 16) & num);
 					}
 					else if (control is ComboBox)
 					{
 						ComboBox comboBox = (ComboBox)control;
+						if (comboBox.Tag is int && (int)comboBox.Tag == comboBox.SelectedIndex) { continue; }
 						num2 = (Convert.ToInt32(field.Options[comboBox.SelectedIndex].Val, 16) & num);
 					}
 					else
 					{
-						num2 = (Convert.ToInt32(((TextBox)control).Text.Trim(), 16) & num);
+						TextBox tb = (TextBox)control;
+						if (tb.Tag is string && (string)tb.Tag == tb.Text.Trim()) { continue; }
+						num2 = (Convert.ToInt32(tb.Text.Trim(), 16) & num);
 					}
 					int num3 = field.ByteStart + this.curMod.ByteOffset;
 					if (num3 < array.Length)
