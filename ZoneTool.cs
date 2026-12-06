@@ -2847,6 +2847,8 @@ namespace ZoneTool
 			};
 			this.menuExport = new ToolStripMenuItem();
 			this.menuExport.Click += delegate(object s, EventArgs e) { this.ExportConfig(); };
+			this.menuSave = new ToolStripMenuItem();
+			this.menuSave.Click += delegate(object s, EventArgs e) { this.SaveConfigManual(); };
 			this.menuCompare = new ToolStripMenuItem();
 			this.menuCompare.Click += delegate(object s, EventArgs e) { this.CompareBackups(); };
 			this.menuProfiles = new ToolStripMenuItem();
@@ -2858,8 +2860,10 @@ namespace ZoneTool
 			this.menuProfiles.DropDownItems.Add(pPark);
 			this.menuTools.DropDownItems.Add(this.menuView);
 			this.menuTools.DropDownItems.Add(this.menuExport);
+			this.menuTools.DropDownItems.Add(this.menuSave);
 			this.menuTools.DropDownItems.Add(this.menuCompare);
-			this.menuTools.DropDownItems.Add(this.menuProfiles);
+			// Valmiit profiilit piilotettu valikosta (arvot epavarmoja / mahd. virheellisia). ApplyProfile + menuProfiles jaavat koodiin.
+			// this.menuTools.DropDownItems.Add(this.menuProfiles);
 			this.menuClassic = new ToolStripMenuItem();
 			this.menuClassic.Click += delegate(object s, EventArgs e) { this.ShowClassicBsi(); };
 			this.menuTools.DropDownItems.Add(this.menuClassic);
@@ -3138,6 +3142,7 @@ namespace ZoneTool
 				if (this.menuMapped != null) { this.menuMapped.Text = (this.lang == "fi") ? "Pura mapped-zonet (35-taulu)" : "Build mapped zones (35 table)"; }
 				if (this.menuKline != null) { this.menuKline.Text = (this.lang == "fi") ? "PSA K-Line / Bosch MP7.0 (675 ECU)..." : "PSA K-Line / Bosch MP7.0 (675 ECUs)..."; }
 				if (this.menuExport != null) { this.menuExport.Text = (this.lang == "fi") ? "Vie luettu konfiguraatio (.txt)" : "Export read config (.txt)"; }
+				if (this.menuSave != null) { this.menuSave.Text = (this.lang == "fi") ? "Tallenna konfiguraatio (.csv backup)" : "Save configuration (.csv backup)"; }
 				if (this.menuCompare != null) { this.menuCompare.Text = (this.lang == "fi") ? "Vertaa varmuuskopioita" : "Compare backups"; }
 			}
 			if ((this.trans == null || !this.trans.IsOpen) && !this.busy)
@@ -4761,6 +4766,20 @@ namespace ZoneTool
 			return this.SaveBackupRows(this.curMod, list);
 		}
 
+		// Manual on-demand save of the currently read config as a restorable CSV backup.
+		private void SaveConfigManual()
+		{
+			bool fi = this.lang == "fi";
+			if (this.views == null || this.views.Count == 0) { MessageBox.Show(fi ? "Lue ensin." : "Read first."); return; }
+			try
+			{
+				string p = this.SaveBackup();
+				this.L((fi ? "Konfiguraatio tallennettu: " : "Configuration saved: ") + p);
+				MessageBox.Show((fi ? "Konfiguraatio tallennettu (palautettavissa Palauta-toiminnolla):\n\n" : "Configuration saved (restorable via Restore):\n\n") + p, fi ? "Tallennettu" : "Saved");
+			}
+			catch (Exception ex) { MessageBox.Show((fi ? "Tallennus epäonnistui: " : "Save failed: ") + ex.Message); }
+		}
+
 		// Token: 0x06000092 RID: 146 RVA: 0x0000A2D0 File Offset: 0x000084D0
 		private void DoWrite()
 		{
@@ -4915,6 +4934,20 @@ namespace ZoneTool
 												list.Count,
 												(this.lang == "fi") ? " zonea." : " zones."
 											}));
+											if (num2 > 0 && this.IsInfotainment(this.curMod))
+											{
+												if (MessageBox.Show((this.lang == "fi") ? "Kirjoitus valmis. Buutataanko RCC/NAC nyt, jotta muutokset tulevat voimaan?" : "Write done. Reboot the RCC/NAC now so the changes take effect?", (this.lang == "fi") ? "Buuttaa RCC/NAC" : "Reboot RCC/NAC", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+												{
+													try
+													{
+														this.Tx("1003", 1500);
+														string rb = this.Tx("1103", 3000);
+														if (rb != null && rb.Contains("5103")) { this.L((this.lang == "fi") ? "RCC/NAC buuttaa (5103)." : "RCC/NAC rebooting (5103)."); }
+														else { this.L("ECUReset 1103 -> " + rb); }
+													}
+													catch (Exception rex) { this.L("VIRHE reboot: " + rex.Message); }
+												}
+											}
 										}
 									}
 								}
@@ -5943,6 +5976,8 @@ int num = r.IndexOf("5902");
 			private ToolStripMenuItem menuProfiles;
 
 			private ToolStripMenuItem menuExport;
+
+			private ToolStripMenuItem menuSave;
 
 			private ToolStripMenuItem menuCompare;
 
