@@ -543,6 +543,142 @@ namespace ZoneTool
 			171
 		};
 	}
+	// Cross-platform helpers (Linux port). On Windows everything stays next to the .exe like
+	// before; on Linux the program files are read-only (AppImage), so settings go to
+	// $XDG_CONFIG_HOME and backups/logs/user data to $XDG_DATA_HOME.
+	internal static class Plat
+	{
+		public static readonly bool IsUnix = Environment.OSVersion.Platform == PlatformID.Unix || Environment.OSVersion.Platform == PlatformID.MacOSX || (int)Environment.OSVersion.Platform == 128;
+
+		private static string Xdg(string env, string fallback)
+		{
+			string v = Environment.GetEnvironmentVariable(env);
+			if (string.IsNullOrEmpty(v))
+			{
+				v = Path.Combine(Environment.GetEnvironmentVariable("HOME") ?? "/tmp", fallback);
+			}
+			string d = Path.Combine(v, "stellantis-config-messer");
+			try { Directory.CreateDirectory(d); } catch { }
+			return d;
+		}
+
+		// Read-only program directory (bundled zones.json, dtc.json, logo ...).
+		public static string AppDir
+		{
+			get
+			{
+				// Set by the AppImage launcher (mkbundle'd binaries have no assembly location).
+				string e = Environment.GetEnvironmentVariable("SCM_APPDIR");
+				return (!string.IsNullOrEmpty(e) && Directory.Exists(e)) ? e : AppDomain.CurrentDomain.BaseDirectory;
+			}
+		}
+
+		// Writable per-user directory: backups, logs, ripped/overlay data.
+		public static string DataDir { get { return IsUnix ? Xdg("XDG_DATA_HOME", ".local/share") : AppDir; } }
+
+		public static string ConfigDir { get { return IsUnix ? Xdg("XDG_CONFIG_HOME", ".config") : AppDir; } }
+
+		// A data file: a copy in the user's data dir overrides the bundled one.
+		public static string Res(string name)
+		{
+			try
+			{
+				string u = Path.Combine(DataDir, name);
+				if (File.Exists(u)) { return u; }
+			}
+			catch { }
+			return Path.Combine(AppDir, name);
+		}
+
+		public static void OpenUrl(string url)
+		{
+			try
+			{
+				if (!IsUnix) { Process.Start(url); return; }
+				ProcessStartInfo psi = new ProcessStartInfo("xdg-open", "\"" + url + "\"") { UseShellExecute = false };
+				// Don't leak the AppImage's bundled runtime into the browser process.
+				foreach (string k in new string[] { "LD_LIBRARY_PATH", "MONO_PATH", "MONO_CONFIG", "MONO_CFG_DIR", "MONO_GAC_PREFIX" })
+				{
+					if (psi.EnvironmentVariables.ContainsKey(k)) { psi.EnvironmentVariables.Remove(k); }
+				}
+				Process.Start(psi);
+			}
+			catch { }
+		}
+
+		// Serial ports. Linux: USB CDC (ttyACM, genuine Arduino) and USB-serial (ttyUSB, CH340/FTDI
+		// clones), plus legacy ttyS ports that actually exist in sysfs with a real device.
+		public static string[] PortNames()
+		{
+			if (!IsUnix) { return SerialPort.GetPortNames(); }
+			List<string> list = new List<string>();
+			try
+			{
+				foreach (string pat in new string[] { "ttyACM*", "ttyUSB*", "rfcomm*" })
+				{
+					list.AddRange(Directory.GetFiles("/dev", pat));
+				}
+			}
+			catch { }
+			return list.Distinct().ToArray();
+		}
+
+		// Best-effort USB description of a Linux tty from sysfs: "vvvv:pppp Manufacturer Product".
+		public static string UsbInfo(string dev)
+		{
+			try
+			{
+				string name = Path.GetFileName(dev);
+				string cur = Path.Combine("/sys/class/tty", name, "device");
+				if (!Directory.Exists(cur)) { return ""; }
+				// sysfs entries are symlinks; walk up from the resolved path until a USB device node.
+				string real = ReadLinkFull(cur);
+				for (int i = 0; i < 6 && !string.IsNullOrEmpty(real); i++)
+				{
+					string vid = Path.Combine(real, "idVendor");
+					if (File.Exists(vid))
+					{
+						string v = File.ReadAllText(vid).Trim();
+						string pr = File.Exists(Path.Combine(real, "idProduct")) ? File.ReadAllText(Path.Combine(real, "idProduct")).Trim() : "";
+						string mf = File.Exists(Path.Combine(real, "manufacturer")) ? File.ReadAllText(Path.Combine(real, "manufacturer")).Trim() : "";
+						string pn = File.Exists(Path.Combine(real, "product")) ? File.ReadAllText(Path.Combine(real, "product")).Trim() : "";
+						return (v + ":" + pr + " " + mf + " " + pn).Trim();
+					}
+					real = Path.GetDirectoryName(real);
+				}
+			}
+			catch { }
+			return "";
+		}
+
+		private static string ReadLinkFull(string path)
+		{
+			try
+			{
+				// Mono.Unix is not referenced; resolve via /proc-free trick: readlink -f.
+				ProcessStartInfo psi = new ProcessStartInfo("readlink", "-f \"" + path + "\"") { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
+				using (Process pr = Process.Start(psi))
+				{
+					string o = pr.StandardOutput.ReadToEnd().Trim();
+					pr.WaitForExit(2000);
+					return o;
+				}
+			}
+			catch { return ""; }
+		}
+
+		// Fonts: Consolas / Segoe UI rarely exist on Linux and Mono would fall back to a
+		// proportional font, which breaks the hex columns.
+		public static readonly string MonoFont = IsUnix ? FontFamily.GenericMonospace.Name : "Consolas";
+		public static readonly string UiFont = IsUnix ? FontFamily.GenericSansSerif.Name : "Segoe UI";
+
+		public static bool LooksLikeArduino(string info)
+		{
+			string i = (info ?? "").ToLowerInvariant();
+			return i.StartsWith("2341:") || i.StartsWith("2a03:") || i.StartsWith("1a86:") || i.StartsWith("0403:") || i.StartsWith("10c4:")
+				|| i.Contains("arduino") || i.Contains("ch340") || i.Contains("ftdi") || i.Contains("usb serial") || i.Contains("usb-serial");
+		}
+	}
 	// Token: 0x02000007 RID: 7
 	internal static class Cfg
 	{
@@ -552,7 +688,7 @@ namespace ZoneTool
 		{
 			get
 			{
-				return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "StellantisConfigMesser.ini");
+				return Path.Combine(Plat.ConfigDir, "StellantisConfigMesser.ini");
 			}
 		}
 
@@ -990,679 +1126,6 @@ namespace ZoneTool
 		// Token: 0x04000022 RID: 34
 		private SerialPort sp;
 	}
-	// Token: 0x0200000E RID: 14
-	internal class Elm327Transport : ITransport, ISniffer
-	{
-		// Token: 0x17000006 RID: 6
-		// (get) Token: 0x06000031 RID: 49 RVA: 0x00003578 File Offset: 0x00001778
-		// (set) Token: 0x06000032 RID: 50 RVA: 0x0000358F File Offset: 0x0000178F
-		public Action<string> Log { private get; set; }
-
-		// Token: 0x17000007 RID: 7
-		// (get) Token: 0x06000033 RID: 51 RVA: 0x00003598 File Offset: 0x00001798
-		public bool IsOpen
-		{
-			get
-			{
-				return this.sp != null && this.sp.IsOpen;
-			}
-		}
-
-		// Token: 0x06000034 RID: 52 RVA: 0x000035D4 File Offset: 0x000017D4
-		public string Open(string port)
-		{
-			foreach (int num in new int[]
-			{
-				115200,
-				38400,
-				9600
-			})
-			{
-				try
-				{
-					if (this.sp != null)
-					{
-						try
-						{
-							this.sp.Close();
-						}
-						catch
-						{
-						}
-					}
-					this.sp = new SerialPort(port, num)
-					{
-						ReadTimeout = 500,
-						WriteTimeout = 500
-					};
-					this.sp.Open();
-					Thread.Sleep(200);
-					this.Cmd("ATZ", 2000);
-					Thread.Sleep(200);
-					string text = this.Cmd("ATI", 1000) + " " + this.Cmd("AT@1", 600);
-					if (text.ToUpper().Contains("ELM") || text.ToUpper().Contains("OBD") || text.ToUpper().Contains("V1.") || text.ToUpper().Contains("V2."))
-					{
-						this.InitDiag();
-						if (this.Log != null)
-						{
-							this.Log(string.Concat(new object[]
-							{
-								"ELM327 @ ",
-								num,
-								" baud: ",
-								text.Trim()
-							}));
-						}
-						return "";
-					}
-				}
-				catch (Exception ex)
-				{
-					if (this.Log != null)
-					{
-						this.Log(string.Concat(new object[]
-						{
-							"ELM open ",
-							num,
-							": ",
-							ex.Message
-						}));
-					}
-				}
-			}
-			try
-			{
-				if (this.sp != null)
-				{
-					this.sp.Close();
-				}
-			}
-			catch
-			{
-			}
-			this.sp = null;
-			return "ELM327 did not respond (ATI). Check the cable and its baud rate.";
-		}
-
-		// Token: 0x06000035 RID: 53 RVA: 0x00003860 File Offset: 0x00001A60
-		private void InitDiag()
-		{
-			this.sniffing = false;
-			foreach (string cmd in new string[]
-			{
-				"ATE0",
-				"ATL0",
-				"ATS0",
-				"ATH0",
-				"ATSP6",
-				"ATAT1",
-				"ATAL",
-				"ATCAF1",
-				"ATST96"
-			})
-			{
-				this.Cmd(cmd, 800);
-			}
-		}
-
-		// Token: 0x06000036 RID: 54 RVA: 0x000038F0 File Offset: 0x00001AF0
-		public void Close()
-		{
-			try
-			{
-				if (this.sp != null)
-				{
-					this.sp.Close();
-				}
-			}
-			catch
-			{
-			}
-		}
-
-		// Token: 0x06000037 RID: 55 RVA: 0x00003934 File Offset: 0x00001B34
-		private static string Pad3(string id)
-		{
-			id = (id ?? "").Trim().ToUpper();
-			return (id.Length < 3) ? id.PadLeft(3, '0') : id;
-		}
-
-		// Token: 0x06000038 RID: 56 RVA: 0x00003974 File Offset: 0x00001B74
-		public void SelectEcu(string tx, string rx)
-		{
-			if (this.sniffing)
-			{
-				this.InitDiag();
-			}
-			this.Cmd("ATSH" + Elm327Transport.Pad3(tx), 500);
-			this.Cmd("ATCRA" + Elm327Transport.Pad3(rx), 500);
-			this.Cmd("ATFCSH" + Elm327Transport.Pad3(tx), 500);
-			this.Cmd("ATFCSD300000", 500);
-			this.Cmd("ATFCSM1", 500);
-		}
-
-		// Token: 0x06000039 RID: 57 RVA: 0x00003A0C File Offset: 0x00001C0C
-		private string Cmd(string cmd, int ms)
-		{
-			string result;
-			if (this.sp == null)
-			{
-				result = "";
-			}
-			else
-			{
-				try
-				{
-					this.sp.DiscardInBuffer();
-				}
-				catch
-				{
-				}
-				this.sp.Write(cmd + "\r");
-				Stopwatch stopwatch = Stopwatch.StartNew();
-				StringBuilder stringBuilder = new StringBuilder();
-				while (stopwatch.ElapsedMilliseconds < (long)ms)
-				{
-					try
-					{
-						stringBuilder.Append(this.sp.ReadExisting());
-					}
-					catch
-					{
-					}
-					if (stringBuilder.ToString().Contains(">"))
-					{
-						break;
-					}
-					Thread.Sleep(6);
-				}
-				result = stringBuilder.ToString().Replace("\r", " ").Replace("\n", " ").Replace(">", "").Trim();
-			}
-			return result;
-		}
-
-		// Token: 0x0600003A RID: 58 RVA: 0x00003B14 File Offset: 0x00001D14
-		public string Send(string cmdHex, string[] tokens, int maxMs)
-		{
-			string result;
-			if (this.sp == null)
-			{
-				result = "";
-			}
-			else
-			{
-				try
-				{
-					this.sp.DiscardInBuffer();
-				}
-				catch
-				{
-				}
-				this.sp.Write(cmdHex + "\r");
-				Stopwatch stopwatch = Stopwatch.StartNew();
-				StringBuilder stringBuilder = new StringBuilder();
-				while (stopwatch.ElapsedMilliseconds < (long)maxMs)
-				{
-					try
-					{
-						stringBuilder.Append(this.sp.ReadExisting());
-					}
-					catch
-					{
-					}
-					if (stringBuilder.ToString().Contains(">"))
-					{
-						break;
-					}
-					Thread.Sleep(6);
-				}
-				string text = Elm327Transport.ParseData(stringBuilder.ToString());
-				if (this.Log != null)
-				{
-					this.Log(cmdHex.PadRight(16) + " -> " + text);
-				}
-				result = text;
-			}
-			return result;
-		}
-
-		// Token: 0x0600003B RID: 59 RVA: 0x00003C28 File Offset: 0x00001E28
-		private static string ParseData(string s)
-		{
-			s = (s ?? "").Replace(">", "").Replace("\n", "\r");
-			StringBuilder stringBuilder = new StringBuilder();
-			foreach (string text in s.Split(new char[]
-			{
-				'\r'
-			}))
-			{
-				string text2 = text.Trim().ToUpper();
-				if (text2.Length != 0)
-				{
-					if (!text2.Contains("SEARCHING") && !text2.Contains("BUS") && !text2.Contains("STOPPED") && !(text2 == "OK") && !text2.Contains("NO DATA") && !text2.Contains("UNABLE") && !text2.Contains("ERROR") && !text2.Contains("?"))
-					{
-						text2 = Regex.Replace(text2, "^[0-9A-F]:\\s*", "");
-						text2 = text2.Replace(" ", "");
-						if (text2.Length > 3)
-						{
-							if (Regex.IsMatch(text2, "^[0-9A-F]+$"))
-							{
-								stringBuilder.Append(text2);
-							}
-						}
-					}
-				}
-			}
-			return stringBuilder.ToString();
-		}
-
-		// Token: 0x0600003C RID: 60 RVA: 0x00003D98 File Offset: 0x00001F98
-		public string SniffStart(int idA, int idB)
-		{
-			this.sniffing = true;
-			foreach (string cmd in new string[]
-			{
-				"ATE0",
-				"ATL0",
-				"ATS0",
-				"ATSP6",
-				"ATH1",
-				"ATD1",
-				"ATAL",
-				"ATCAF0"
-			})
-			{
-				this.Cmd(cmd, 700);
-			}
-			int num = idA ^ idB;
-			int num2 = ~num & 2047;
-			this.Cmd("ATCF" + (idA & num2).ToString("X3"), 500);
-			this.Cmd("ATCM" + num2.ToString("X3"), 500);
-			try
-			{
-				this.sp.DiscardInBuffer();
-				this.sp.Write("ATMA\r");
-			}
-			catch
-			{
-			}
-			return "SNIFFOK";
-		}
-
-		// Token: 0x0600003D RID: 61 RVA: 0x00003EC8 File Offset: 0x000020C8
-		public void SniffStop()
-		{
-			try
-			{
-				this.sp.Write("\r");
-				Thread.Sleep(80);
-				this.sp.DiscardInBuffer();
-			}
-			catch
-			{
-			}
-			this.InitDiag();
-		}
-
-		// Token: 0x0600003E RID: 62 RVA: 0x00003F1C File Offset: 0x0000211C
-		public List<string> SniffCollect(int ms)
-		{
-			List<string> list = new List<string>();
-			Stopwatch stopwatch = Stopwatch.StartNew();
-			StringBuilder stringBuilder = new StringBuilder();
-			while (stopwatch.ElapsedMilliseconds < (long)ms)
-			{
-				try
-				{
-					stringBuilder.Append(this.sp.ReadExisting());
-				}
-				catch
-				{
-				}
-				string text;
-				while ((text = stringBuilder.ToString()).IndexOf('\r') >= 0)
-				{
-					int num = text.IndexOf('\r');
-					string text2 = text.Substring(0, num).Trim();
-					stringBuilder.Remove(0, num + 1);
-					text2 = text2.Replace(">", "").Trim().ToUpper();
-					if (text2.Length != 0)
-					{
-						string[] array = text2.Split(new char[]
-						{
-							' '
-						}, StringSplitOptions.RemoveEmptyEntries);
-						if (array.Length >= 2)
-						{
-							if (Regex.IsMatch(array[0], "^[0-9A-F]{3}$"))
-							{
-								string text3 = array[0];
-								StringBuilder stringBuilder2 = new StringBuilder();
-								int num2 = 1;
-								if (array.Length >= 2 && array[1].Length == 1)
-								{
-									num2 = 2;
-								}
-								for (int i = num2; i < array.Length; i++)
-								{
-									if (Regex.IsMatch(array[i], "^[0-9A-F]{2}$"))
-									{
-										stringBuilder2.Append(array[i]);
-									}
-								}
-								if (stringBuilder2.Length > 0)
-								{
-									string text4 = string.Concat(new object[]
-									{
-										"P:",
-										text3,
-										":",
-										stringBuilder2
-									});
-									list.Add(text4);
-									if (this.Log != null)
-									{
-										this.Log(text4);
-									}
-								}
-							}
-						}
-					}
-				}
-				Thread.Sleep(8);
-			}
-			return list;
-		}
-
-		// Token: 0x04000024 RID: 36
-		private SerialPort sp;
-
-		// Token: 0x04000025 RID: 37
-		private bool sniffing = false;
-	}
-	// Token: 0x0200000F RID: 15
-	internal class VciTransport : ITransport
-	{
-		// Token: 0x06000040 RID: 64
-		[DllImport("C:\\AWRoot\\drv\\VCIAccess.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "_openSession")]
-		private static extern int OpenSession();
-
-		// Token: 0x06000041 RID: 65
-		[DllImport("C:\\AWRoot\\drv\\VCIAccess.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "_closeSession")]
-		private static extern int CloseSession();
-
-		// Token: 0x06000042 RID: 66
-		[DllImport("C:\\AWRoot\\drv\\VCIAccess.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "_changeComLine")]
-		private static extern int ChangeComLine(int line);
-
-		// Token: 0x06000043 RID: 67
-		[DllImport("C:\\AWRoot\\drv\\VCIAccess.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "_bindProtocol")]
-		private static extern int BindProtocol(byte[] desc, int len);
-
-		// K-line 5-baud / fast-init (ported from cacadu90 v2.6.0-beta)
-		[DllImport("C:\\AWRoot\\drv\\VCIAccess.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "_performInit")]
-		private static extern int PerformInit(byte[] initBuf, int initLen, byte[] outBuf, int outLen);
-
-		// Token: 0x06000044 RID: 68
-		[DllImport("C:\\AWRoot\\drv\\VCIAccess.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "_writeAndRead")]
-		private static extern int WriteAndRead(byte[] ecuDesc, int ecuLen, byte[] inBuf, int inLen, byte[] outBuf, int outLen, int timeout);
-
-		// Token: 0x06000045 RID: 69
-		[DllImport("kernel32.dll", CharSet = CharSet.Auto)]
-		private static extern bool SetDllDirectory(string path);
-
-		// Token: 0x17000008 RID: 8
-		// (get) Token: 0x06000046 RID: 70 RVA: 0x00004144 File Offset: 0x00002344
-		// (set) Token: 0x06000047 RID: 71 RVA: 0x0000415B File Offset: 0x0000235B
-		public Action<string> Log { private get; set; }
-
-		// Token: 0x06000048 RID: 72 RVA: 0x00004164 File Offset: 0x00002364
-		private static string Status(int c)
-		{
-			string result;
-			switch (c)
-			{
-			case -12:
-				result = "VCI BUSY";
-				break;
-			case -11:
-				result = "TIMEOUT";
-				break;
-			default:
-				switch (c)
-				{
-				case -5:
-					return "NO ECU RESPONSE";
-				case -4:
-					return "CABLE UNPLUGGED";
-				case 0:
-				case 1:
-					return "OK";
-				}
-				result = "ERR " + c;
-				break;
-			}
-			return result;
-		}
-
-		// Token: 0x17000009 RID: 9
-		// (get) Token: 0x06000049 RID: 73 RVA: 0x000041E8 File Offset: 0x000023E8
-		public bool IsOpen
-		{
-			get
-			{
-				return this.connected;
-			}
-		}
-
-		// Token: 0x0600004A RID: 74 RVA: 0x00004200 File Offset: 0x00002400
-		public string Open(string ignored)
-		{
-			try
-			{
-				VciTransport.SetDllDirectory("C:\\AWRoot\\drv");
-			}
-			catch
-			{
-			}
-			string currentDirectory = Directory.GetCurrentDirectory();
-			string result;
-			try
-			{
-				Directory.SetCurrentDirectory("C:\\");
-				int num;
-				try
-				{
-					num = VciTransport.OpenSession();
-				}
-				catch (DllNotFoundException)
-				{
-					return "VCIAccess.dll ei l\u00f6ytynyt (C:\\AWRoot\\drv).";
-				}
-				catch (Exception ex)
-				{
-					return "VCI-lataus ep\u00e4onnistui: " + ex.Message;
-				}
-				if (this.Log != null)
-				{
-					this.Log("VCI _openSession -> " + num);
-				}
-				this.connected = (num == 0 || num == 1);
-				result = (this.connected ? "" : ("VCI open: " + VciTransport.Status(num)));
-			}
-			finally
-			{
-				try
-				{
-					Directory.SetCurrentDirectory(currentDirectory);
-				}
-				catch
-				{
-				}
-			}
-			return result;
-		}
-
-		// Token: 0x0600004B RID: 75 RVA: 0x00004318 File Offset: 0x00002518
-		public void Close()
-		{
-			if (this.connected)
-			{
-				string currentDirectory = Directory.GetCurrentDirectory();
-				try
-				{
-					Directory.SetCurrentDirectory("C:\\");
-					try
-					{
-						VciTransport.CloseSession();
-					}
-					catch
-					{
-					}
-				}
-				finally
-				{
-					try
-					{
-						Directory.SetCurrentDirectory(currentDirectory);
-					}
-					catch
-					{
-					}
-				}
-				this.connected = false;
-			}
-		}
-
-		// K-line protocol descriptors (ported from cacadu90 v2.6.0-beta)
-		private static readonly byte[] PD_ISO9141 = new byte[] { 1, 16, 232 };
-		private static readonly byte[] PD_KWP2000 = new byte[] { 2, 16, 232 };
-
-		// Full 1997 Peugeot 406 D8 pin/wake scanner over K-line. Ported from cacadu90 v2.6.0-beta; not tested on hardware here.
-		public string Scan406D8AllPins()
-		{
-			if (!this.IsOpen) { string o = this.Open(""); if (!this.IsOpen) return "VCI ei auki: " + o; }
-			StringBuilder sb = new StringBuilder("=== 1997 PEUGEOT 406 D8 TAYSI PINNI- & HERATESSKANNERI (ported cacadu90 v2.6.0-beta, ei testattu autossa) ===\r\n");
-			int[] pins = new int[] { 7, 15, 11, 12, 13, 8, 3, 1 };
-			byte[] addrs = new byte[] { 0x10, 0x13, 0x01, 0x33, 0x11, 0x7A, 0x68, 0x28 };
-			foreach (int pin in pins)
-			{
-				int c1 = VciTransport.ChangeComLine(pin);
-				int c2 = VciTransport.BindProtocol(PD_KWP2000, PD_KWP2000.Length);
-				if (c1 != 0 || c2 != 0) { sb.AppendLine(string.Format("Pin {0}: ChangeComLine={1}, Bind={2}", pin, c1, c2)); continue; }
-				bool hit = false;
-				foreach (byte addr in addrs)
-				{
-					foreach (byte mode in new byte[] { 0, 1 })
-					{
-						byte[] initIn = new byte[] { addr, mode };
-						byte[] initOut = new byte[64];
-						int c3 = VciTransport.PerformInit(initIn, initIn.Length, initOut, initOut.Length);
-						if (c3 == 0)
-						{
-							hit = true;
-							sb.AppendLine(string.Format(">>> OSUMA! Pin {0} | Osoite 0x{1:X2} | Mode={2} ({3}) -> OK! KeyBytes: {4}", pin, addr, mode, (mode == 0 ? "5-Baud" : "FastInit"), BitConverter.ToString(initOut, 0, 8)));
-						}
-					}
-				}
-				if (!hit) sb.AppendLine(string.Format("Pin {0}: Bind OK (0), ei vastausta (tarkista virrat / Economy Mode)", pin));
-			}
-			string resStr = sb.ToString();
-			try { string ld = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "logs"); Directory.CreateDirectory(ld); File.AppendAllText(Path.Combine(ld, "VCI_Log_" + DateTime.Now.ToString("yyyyMMdd") + ".txt"), resStr + Environment.NewLine); } catch { }
-			return resStr;
-		}
-
-		// Initialise a K-line ECU on a given OBD pin (5-baud slow or fast init). Ported from cacadu90 v2.6.0-beta.
-		public string VciKlineInit(int obdPin, byte targetAddr, bool fastInit)
-		{
-			if (!this.connected) { string o = this.Open(""); if (!this.connected) return o; }
-			int c1 = VciTransport.ChangeComLine(obdPin);
-			byte[] proto = fastInit ? PD_KWP2000 : PD_ISO9141;
-			int c2 = VciTransport.BindProtocol(proto, proto.Length);
-			byte[] initIn = new byte[] { targetAddr, (byte)(fastInit ? 1 : 0) };
-			byte[] initOut = new byte[64];
-			int c3 = VciTransport.PerformInit(initIn, initIn.Length, initOut, initOut.Length);
-			this.desc = new byte[] { targetAddr, 0xF1 };
-			string msg = string.Format("VCI Pin {0} | {1} ({2}) | Init 0x{3:X2} -> {4}", obdPin, fastInit ? "KWP2000" : "ISO9141", VciTransport.Status(c2), targetAddr, VciTransport.Status(c3));
-			if (this.Log != null) this.Log(msg);
-			return msg;
-		}
-
-		// Send a raw KWP2000 K-line frame and return the response hex. Ported from cacadu90 v2.6.0-beta.
-		public string VciKlineTxRx(string hexCmd, int timeoutMs)
-		{
-			if (!this.connected || this.desc == null) return "ERR: VCI ei alustettu";
-			byte[] req = Hex.ToBytes(hexCmd.Replace(" ", ""));
-			byte[] resp = new byte[2048];
-			int n = VciTransport.WriteAndRead(this.desc, this.desc.Length, req, req.Length, resp, resp.Length, timeoutMs);
-			string outHex = (n > 0) ? BitConverter.ToString(resp, 0, n).Replace("-", " ") : ("[" + VciTransport.Status(n) + "]");
-			if (this.Log != null) this.Log("K-LINE TX: " + hexCmd + " -> " + outHex);
-			try { string ld = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "logs"); Directory.CreateDirectory(ld); File.AppendAllText(Path.Combine(ld, "VCI_Log_" + DateTime.Now.ToString("yyyyMMdd") + ".txt"), DateTime.Now.ToString("HH:mm:ss.fff") + " | TX: " + hexCmd + " | RX: " + outHex + Environment.NewLine); } catch { }
-			return outHex;
-		}
-
-		// Token: 0x0600004C RID: 76 RVA: 0x0000439C File Offset: 0x0000259C
-		public void SelectEcu(string tx, string rx)
-		{
-			if (tx != null && tx.StartsWith("KLINE:", StringComparison.OrdinalIgnoreCase)) { string[] p = tx.Split(':'); this.VciKlineInit((p.Length > 1) ? Convert.ToInt32(p[1]) : 7, (p.Length > 2) ? Convert.ToByte(p[2], 16) : (byte)0x33, false); return; }
-			int c = VciTransport.ChangeComLine(17);
-			if (this.Log != null)
-			{
-				this.Log("VCI ChangeComLine(17) -> " + VciTransport.Status(c));
-			}
-			int c2 = VciTransport.BindProtocol(VciTransport.PD_DIAG_ON_CAN, VciTransport.PD_DIAG_ON_CAN.Length);
-			if (this.Log != null)
-			{
-				this.Log("VCI BindProtocol(DIAGONCAN) -> " + VciTransport.Status(c2));
-			}
-			string str = (tx.Length == 3) ? ("0" + tx) : tx;
-			string str2 = (rx.Length == 3) ? ("0" + rx) : rx;
-			this.desc = Hex.ToBytes(str2 + str);
-		}
-
-		// Token: 0x0600004D RID: 77 RVA: 0x00004460 File Offset: 0x00002660
-		public string Send(string cmd, string[] tokens, int maxMs)
-		{
-			string result;
-			if (this.desc == null)
-			{
-				result = "";
-			}
-			else
-			{
-				byte[] array = Hex.ToBytes(cmd);
-				byte[] array2 = new byte[2048];
-				int num = VciTransport.WriteAndRead(this.desc, this.desc.Length, array, array.Length, array2, array2.Length, maxMs);
-				string text = (num > 0) ? Hex.ToStr(array2, num) : "";
-				if (this.Log != null)
-				{
-					this.Log(cmd.PadRight(16) + " -> " + ((num > 0) ? text : ("[" + VciTransport.Status(num) + "]")));
-				}
-				result = text;
-			}
-			return result;
-		}
-
-		// Token: 0x04000027 RID: 39
-		private const string DLL = "C:\\AWRoot\\drv\\VCIAccess.dll";
-
-		// Token: 0x04000028 RID: 40
-		private const int LINE_CAN_DIAG = 17;
-
-		// Token: 0x04000029 RID: 41
-		private bool connected;
-
-		// Token: 0x0400002A RID: 42
-		private byte[] desc;
-
-		// Token: 0x0400002B RID: 43
-		private static readonly byte[] PD_DIAG_ON_CAN = new byte[]
-		{
-			3,
-			16,
-			232
-		};
-	}
 	// Token: 0x02000010 RID: 16
 	internal class DemoTransport : ITransport
 	{
@@ -1864,7 +1327,7 @@ namespace ZoneTool
 		// Token: 0x0600005C RID: 92 RVA: 0x00004A10 File Offset: 0x00002C10
 		public static Font Mono(float s)
 		{
-			return new Font("Consolas", s);
+			return new Font(Plat.MonoFont, s);
 		}
 
 		// Token: 0x0600005D RID: 93 RVA: 0x00004A30 File Offset: 0x00002C30
@@ -1877,7 +1340,7 @@ namespace ZoneTool
 			b.FlatAppearance.BorderColor = Theme.Border;
 			b.FlatAppearance.MouseOverBackColor = ControlPaint.Light(accent, 0.15f);
 			b.FlatAppearance.MouseDownBackColor = ControlPaint.Dark(accent, 0.05f);
-			b.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+			b.Font = new Font(Plat.UiFont, 8.5f, FontStyle.Bold);
 			b.Cursor = Cursors.Hand;
 			Theme.Round(b, 8);
 		}
@@ -2066,309 +1529,6 @@ namespace ZoneTool
 			}
 		}
 	}
-	// Token: 0x02000015 RID: 21
-	internal class Du8
-	{
-		private byte[] b;
-		private uint tableStart;
-		private uint dataStart;
-		private uint count;
-		public bool Ok;
-		public Du8(string path)
-		{
-			try
-			{
-				this.b = File.ReadAllBytes(path);
-				if (this.b.Length > 16 && this.b[0] == 0x14 && this.b[1] == 0x23 && this.b[2] == 0x14 && this.b[3] == 0x23)
-				{
-					this.tableStart = BitConverter.ToUInt32(this.b, 4);
-					this.dataStart = BitConverter.ToUInt32(this.b, 8);
-					this.count = BitConverter.ToUInt32(this.b, 12);
-					this.Ok = (this.tableStart > 0 && this.dataStart > this.tableStart && this.count > 0);
-				}
-			}
-			catch
-			{
-				this.Ok = false;
-			}
-		}
-		private uint OffAt(long i)
-		{
-			long p = (long)this.tableStart + i * 4L;
-			if (i < 0 || p + 4L > this.b.Length)
-			{
-				return 0u;
-			}
-			return BitConverter.ToUInt32(this.b, (int)p);
-		}
-		// Resolve a 1-based P token to its string (empty on failure).
-		public string Resolve(int pToken)
-		{
-			if (!this.Ok)
-			{
-				return "";
-			}
-			long i = (long)pToken - 1L;
-			if (i < 0L || i >= (long)this.count)
-			{
-				return "";
-			}
-			uint o = this.OffAt(i);
-			if (o == 0u)
-			{
-				return "";
-			}
-			if (o < this.dataStart)
-			{
-				o += this.dataStart;
-			}
-			uint e = o;
-			for (long j = i + 1L; j < i + 8L && j < (long)this.count; j++)
-			{
-				uint no = this.OffAt(j);
-				if (no != 0u)
-				{
-					if (no < this.dataStart)
-					{
-						no += this.dataStart;
-					}
-					if (no > o)
-					{
-						e = no;
-						break;
-					}
-				}
-			}
-			if (e <= o || e > this.b.Length)
-			{
-				e = (uint)Math.Min((long)o + 160L, (long)this.b.Length);
-			}
-			try
-			{
-				string s = Encoding.UTF8.GetString(this.b, (int)o, (int)(e - o));
-				int nul = s.IndexOf('\0');
-				if (nul >= 0)
-				{
-					s = s.Substring(0, nul);
-				}
-				return s.Trim();
-			}
-			catch
-			{
-				return "";
-			}
-		}
-	}
-	// Minimal Firebird 2.5 embedded query (ported verbatim from the proven fbq.exe). x86 only.
-	internal static class DiagboxDb
-	{
-		private const int SQLDA_VERSION1 = 1;
-		[DllImport("fbclient.dll", CallingConvention = CallingConvention.Cdecl)]
-		private static extern int isc_attach_database(int[] status, short dbLen, byte[] db, ref int dbh, short dpbLen, byte[] dpb);
-		[DllImport("fbclient.dll", CallingConvention = CallingConvention.Cdecl)]
-		private static extern int isc_detach_database(int[] status, ref int dbh);
-		[DllImport("fbclient.dll", CallingConvention = CallingConvention.Cdecl)]
-		private static extern int isc_start_transaction(int[] status, ref int tr, short count, ref int dbh, short tpbLen, byte[] tpb);
-		[DllImport("fbclient.dll", CallingConvention = CallingConvention.Cdecl)]
-		private static extern int isc_commit_transaction(int[] status, ref int tr);
-		[DllImport("fbclient.dll", CallingConvention = CallingConvention.Cdecl)]
-		private static extern int isc_dsql_allocate_statement(int[] status, ref int dbh, ref int stmt);
-		[DllImport("fbclient.dll", CallingConvention = CallingConvention.Cdecl)]
-		private static extern int isc_dsql_prepare(int[] status, ref int tr, ref int stmt, short len, byte[] sql, short dialect, IntPtr sqlda);
-		[DllImport("fbclient.dll", CallingConvention = CallingConvention.Cdecl)]
-		private static extern int isc_dsql_describe(int[] status, ref int stmt, short daVer, IntPtr sqlda);
-		[DllImport("fbclient.dll", CallingConvention = CallingConvention.Cdecl)]
-		private static extern int isc_dsql_execute(int[] status, ref int tr, ref int stmt, short daVer, IntPtr sqlda);
-		[DllImport("fbclient.dll", CallingConvention = CallingConvention.Cdecl)]
-		private static extern int isc_dsql_fetch(int[] status, ref int stmt, short daVer, IntPtr sqlda);
-		[DllImport("fbclient.dll", CallingConvention = CallingConvention.Cdecl)]
-		private static extern int isc_dsql_free_statement(int[] status, ref int stmt, short option);
-		[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-		private static extern bool SetDllDirectory(string lpPathName);
-
-		private static bool Err(int[] s)
-		{
-			return s[0] == 1 && s[1] != 0;
-		}
-		private const int XSQLDA_HDR = 20;
-		private const int XSQLVAR = 152;
-		private static IntPtr AllocSqlda(int n)
-		{
-			int sz = XSQLDA_HDR + n * XSQLVAR;
-			IntPtr p = Marshal.AllocHGlobal(sz);
-			for (int i = 0; i < sz; i++)
-			{
-				Marshal.WriteByte(p, i, 0);
-			}
-			Marshal.WriteInt16(p, 0, 1);
-			Marshal.WriteInt16(p, 16, (short)n);
-			return p;
-		}
-		private static short Sqld(IntPtr d)
-		{
-			return Marshal.ReadInt16(d, 18);
-		}
-		private static int VarOff(int i)
-		{
-			return XSQLDA_HDR + i * XSQLVAR;
-		}
-		private static void AddStr(List<byte> dpb, int tag, string val)
-		{
-			byte[] v = Encoding.ASCII.GetBytes(val);
-			dpb.Add((byte)tag);
-			dpb.Add((byte)v.Length);
-			dpb.AddRange(v);
-		}
-		// Runs sql against db; sets fbDir on the DLL search path first. Returns rows of string columns.
-		public static List<string[]> Query(string fbDir, string db, string sql)
-		{
-			SetDllDirectory(fbDir);
-			List<string[]> rows = new List<string[]>();
-			int[] st = new int[20];
-			int dbh = 0;
-			int tr = 0;
-			int stmt = 0;
-			List<byte> dpb = new List<byte>();
-			dpb.Add(1);
-			AddStr(dpb, 28, "SYSDBA");
-			AddStr(dpb, 29, "masterke");
-			byte[] dpbA = dpb.ToArray();
-			byte[] dbA = Encoding.ASCII.GetBytes(db);
-			if (isc_attach_database(st, (short)dbA.Length, dbA, ref dbh, (short)dpbA.Length, dpbA) != 0 || Err(st))
-			{
-				throw new Exception("Firebird ATTACH failed (ei GPC.FDB / fbclient?)");
-			}
-			byte[] tpb = new byte[] { 3, 15, 17, 7, 8 };
-			IntPtr da = IntPtr.Zero;
-			try
-			{
-				if (isc_start_transaction(st, ref tr, 1, ref dbh, (short)tpb.Length, tpb) != 0 || Err(st))
-				{
-					throw new Exception("Firebird TX failed");
-				}
-				if (isc_dsql_allocate_statement(st, ref dbh, ref stmt) != 0 || Err(st))
-				{
-					throw new Exception("Firebird ALLOC failed");
-				}
-				da = AllocSqlda(50);
-				byte[] sqlA = Encoding.GetEncoding(1252).GetBytes(sql);
-				if (isc_dsql_prepare(st, ref tr, ref stmt, (short)sqlA.Length, sqlA, 3, da) != 0 || Err(st))
-				{
-					throw new Exception("Firebird PREPARE failed");
-				}
-				short cols = Sqld(da);
-				if (cols > 50)
-				{
-					Marshal.FreeHGlobal(da);
-					da = AllocSqlda(cols);
-					if (isc_dsql_describe(st, ref stmt, 1, da) != 0 || Err(st))
-					{
-						throw new Exception("Firebird DESCRIBE failed");
-					}
-				}
-				IntPtr[] dataPtr = new IntPtr[cols];
-				IntPtr[] indPtr = new IntPtr[cols];
-				bool[] isBlob = new bool[cols];
-				int[] maxLen = new int[cols];
-				for (int i = 0; i < cols; i++)
-				{
-					int vo = VarOff(i);
-					short ot = Marshal.ReadInt16(da, vo);
-					short ol = Marshal.ReadInt16(da, vo + 6);
-					int baset = (int)ot & -2;
-					if (baset == 520 || baset == 521)
-					{
-						isBlob[i] = true;
-						maxLen[i] = 16;
-						Marshal.WriteInt16(da, vo, (short)((int)ot | 1));
-						dataPtr[i] = Marshal.AllocHGlobal(16);
-						indPtr[i] = Marshal.AllocHGlobal(2);
-					}
-					else
-					{
-						short useLen = (baset == 448 || baset == 452) ? ((ol > 0) ? ol : (short)256) : (short)128;
-						Marshal.WriteInt16(da, vo, 449);
-						Marshal.WriteInt16(da, vo + 6, useLen);
-						maxLen[i] = (int)useLen;
-						dataPtr[i] = Marshal.AllocHGlobal((int)useLen * 4 + 8);
-						indPtr[i] = Marshal.AllocHGlobal(2);
-					}
-					Marshal.WriteIntPtr(da, vo + 8, dataPtr[i]);
-					Marshal.WriteIntPtr(da, vo + 12, indPtr[i]);
-				}
-				if (isc_dsql_execute(st, ref tr, ref stmt, 1, IntPtr.Zero) != 0 || Err(st))
-				{
-					throw new Exception("Firebird EXECUTE failed");
-				}
-				while (isc_dsql_fetch(st, ref stmt, 1, da) == 0)
-				{
-					string[] row = new string[cols];
-					for (int i = 0; i < cols; i++)
-					{
-						short ind = Marshal.ReadInt16(indPtr[i], 0);
-						if (ind == -1)
-						{
-							row[i] = "";
-						}
-						else if (isBlob[i])
-						{
-							row[i] = "[BLOB]";
-						}
-						else
-						{
-							int len = Marshal.ReadInt16(dataPtr[i], 0);
-							if (len < 0)
-							{
-								len = 0;
-							}
-							if (len > maxLen[i])
-							{
-								len = maxLen[i];
-							}
-							byte[] bb = new byte[len];
-							Marshal.Copy(IntPtr.Add(dataPtr[i], 2), bb, 0, len);
-							row[i] = Encoding.GetEncoding(1252).GetString(bb).TrimEnd();
-						}
-					}
-					rows.Add(row);
-				}
-				for (int i = 0; i < cols; i++)
-				{
-					if (dataPtr[i] != IntPtr.Zero)
-					{
-						Marshal.FreeHGlobal(dataPtr[i]);
-					}
-					if (indPtr[i] != IntPtr.Zero)
-					{
-						Marshal.FreeHGlobal(indPtr[i]);
-					}
-				}
-			}
-			finally
-			{
-				try
-				{
-					if (stmt != 0)
-					{
-						isc_dsql_free_statement(st, ref stmt, 2);
-					}
-					if (tr != 0)
-					{
-						isc_commit_transaction(st, ref tr);
-					}
-					isc_detach_database(st, ref dbh);
-					if (da != IntPtr.Zero)
-					{
-						Marshal.FreeHGlobal(da);
-					}
-				}
-				catch
-				{
-				}
-			}
-			return rows;
-		}
-	}
 	// A PSA-RE mapped-zone parameter (index/length/type/label/values). Byte position computed at runtime.
 	internal class MappedParam
 	{
@@ -2513,28 +1673,10 @@ namespace ZoneTool
 			return dictionary3.ContainsKey(key) ? dictionary3[key] : key;
 		}
 
-		// Token: 0x0600006F RID: 111 RVA: 0x00005068 File Offset: 0x00003268
-		private bool Vci()
-		{
-			return this.cbTrans.SelectedIndex == 1;
-		}
-
-		// Token: 0x06000070 RID: 112 RVA: 0x00005088 File Offset: 0x00003288
-		private bool Elm()
-		{
-			return this.cbTrans.SelectedIndex == 2;
-		}
-
-		// Token: 0x06000071 RID: 113 RVA: 0x000050A8 File Offset: 0x000032A8
+		// Transport list: index 0 = Arduino (serial, arduino-psa-diag), 1 = Demo (no hardware).
 		private bool Demo()
 		{
-			return this.cbTrans.SelectedIndex == 3;
-		}
-
-		// ADP186 / Autocom WinUSB transport (ported from cacadu90 v2.6.0-beta)
-		private bool Autocom()
-		{
-			return this.cbTrans.SelectedIndex == 4;
+			return this.cbTrans.SelectedIndex == 1;
 		}
 
 		// Token: 0x06000072 RID: 114 RVA: 0x0000539C File Offset: 0x0000359C
@@ -2544,11 +1686,11 @@ namespace ZoneTool
 			base.Width = 1180;
 			base.Height = 760;
 			base.StartPosition = FormStartPosition.CenterScreen;
-			this.Font = new Font("Segoe UI", 9f);
+			this.Font = new Font(Plat.UiFont, 9f);
 			try
 			{
-				string text = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "logo.png");
-				string text2 = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app.ico");
+				string text = Plat.Res("logo.png");
+				string text2 = Plat.Res("app.ico");
 				if (File.Exists(text))
 				{
 					using (Bitmap bitmap = new Bitmap(text))
@@ -2580,10 +1722,7 @@ namespace ZoneTool
 				DropDownStyle = ComboBoxStyle.DropDownList
 			};
 			this.cbTrans.Items.Add("Arduino");
-			this.cbTrans.Items.Add("Diagbox VCI");
-			this.cbTrans.Items.Add("ELM327");
 			this.cbTrans.Items.Add("Demo");
-			this.cbTrans.Items.Add("ADP186 VCI");
 			this.cbTrans.SelectedIndex = 0;
 			this.cbTrans.SelectedIndexChanged += delegate(object s, EventArgs e)
 			{
@@ -2591,7 +1730,7 @@ namespace ZoneTool
 				{
 					this.Connect();
 				}
-				bool visible2 = this.cbTrans.SelectedIndex == 0 || this.cbTrans.SelectedIndex == 2;
+				bool visible2 = this.cbTrans.SelectedIndex == 0;
 				this.cbPort.Visible = visible2;
 				this.btnAuto.Visible = visible2;
 				if (this.cbTrans.SelectedItem != null)
@@ -2817,7 +1956,7 @@ namespace ZoneTool
 			};
 			try
 			{
-				string text = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "logo.png");
+				string text = Plat.Res("logo.png");
 				if (File.Exists(text))
 				{
 					this.logo.Image = Image.FromFile(text);
@@ -2834,11 +1973,6 @@ namespace ZoneTool
 			this.menuRestore.Click += delegate(object s, EventArgs e)
 			{
 				this.RestoreBackup();
-			};
-			this.menuRip = new ToolStripMenuItem();
-			this.menuRip.Click += delegate(object s, EventArgs e)
-			{
-				this.DiagboxRip();
 			};
 			this.menuView = new ToolStripMenuItem();
 			this.menuView.Click += delegate(object s, EventArgs e)
@@ -2885,11 +2019,7 @@ namespace ZoneTool
 			this.menuMapped = new ToolStripMenuItem();
 			this.menuMapped.Click += delegate(object s, EventArgs e) { this.BuildMappedZones(); };
 			this.menuTools.DropDownItems.Add(this.menuMapped);
-			this.menuKline = new ToolStripMenuItem();
-			this.menuKline.Click += delegate(object s, EventArgs e) { try { using (PsaKLineForm f = new PsaKLineForm(this.lang, this.trans)) { f.ShowDialog(this); } } catch (Exception ex) { MessageBox.Show(ex.Message); } };
-			this.menuTools.DropDownItems.Add(this.menuKline);
 			this.menuTools.DropDownItems.Add(this.menuRestore);
-			this.menuTools.DropDownItems.Add(this.menuRip);
 			menuStrip.Items.Add(this.menuTools);
 			this.pnlFields = new DBFlowPanel
 			{
@@ -2913,7 +2043,7 @@ namespace ZoneTool
 				ReadOnly = true,
 				BackColor = Color.Black,
 				ForeColor = Color.LightGreen,
-				Font = new Font("Consolas", 8.5f)
+				Font = new Font(Plat.MonoFont, 8.5f)
 			};
 			this.logPanel.Controls.Add(this.txtLog);
 			Panel panel = new Panel
@@ -2933,7 +2063,7 @@ namespace ZoneTool
 			{
 				try
 				{
-					Process.Start("https://www.buymeacoffee.com/plagufin");
+					Plat.OpenUrl("https://www.buymeacoffee.com/plagufin");
 				}
 				catch
 				{
@@ -2950,7 +2080,7 @@ namespace ZoneTool
 			{
 				try
 				{
-					Process.Start("https://github.com/plagu-fin/stellantis-config-messer");
+					Plat.OpenUrl("https://github.com/plagu-fin/stellantis-config-messer");
 				}
 				catch
 				{
@@ -2991,7 +2121,7 @@ namespace ZoneTool
 			{
 				this.cbTrans.SelectedIndex = num;
 			}
-			bool visible = this.cbTrans.SelectedIndex == 0 || this.cbTrans.SelectedIndex == 2;
+			bool visible = this.cbTrans.SelectedIndex == 0;
 			this.cbPort.Visible = visible;
 			this.btnAuto.Visible = visible;
 			this.RefreshPorts();
@@ -3148,14 +2278,11 @@ namespace ZoneTool
 			{
 				this.menuRestore.Text = this.T("restore");
 			}
-			if (this.menuRip != null)
 			{
-				this.menuRip.Text = this.T("ripper");
 				if (this.menuView != null) { this.menuView.Text = (this.lang == "fi") ? "Varmuuskopion tarkastelu" : "View backup"; }
 				if (this.menuProfiles != null) { this.menuProfiles.Text = (this.lang == "fi") ? "Valmiit profiilit (kirjoita kaikki moduulit)" : "Ready profiles (write all modules)"; }
 				if (this.menuClassic != null) { this.menuClassic.Text = (this.lang == "fi") ? "Klassinen BSI (2004)..." : "Classic BSI (2004)..."; }
 				if (this.menuMapped != null) { this.menuMapped.Text = (this.lang == "fi") ? "Pura mapped-zonet (35-taulu)" : "Build mapped zones (35 table)"; }
-				if (this.menuKline != null) { this.menuKline.Text = (this.lang == "fi") ? "PSA K-Line / Bosch MP7.0 (675 ECU)..." : "PSA K-Line / Bosch MP7.0 (675 ECUs)..."; }
 				if (this.menuExport != null) { this.menuExport.Text = (this.lang == "fi") ? "Vie luettu konfiguraatio (.txt)" : "Export read config (.txt)"; }
 				if (this.menuSave != null) { this.menuSave.Text = (this.lang == "fi") ? "Tallenna konfiguraatio (.csv backup)" : "Save configuration (.csv backup)"; }
 				if (this.menuCompare != null) { this.menuCompare.Text = (this.lang == "fi") ? "Vertaa varmuuskopioita" : "Compare backups"; }
@@ -3216,7 +2343,7 @@ namespace ZoneTool
 				Width = 525,
 				Height = 150,
 				Multiline = true,
-				Font = new Font("Consolas", 9f),
+				Font = new Font(Plat.MonoFont, 9f),
 				ScrollBars = ScrollBars.Vertical,
 				Anchor = (AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right)
 			};
@@ -3242,7 +2369,7 @@ namespace ZoneTool
 				Height = 150,
 				Multiline = true,
 				ReadOnly = true,
-				Font = new Font("Consolas", 10f),
+				Font = new Font(Plat.MonoFont, 10f),
 				ScrollBars = ScrollBars.Vertical,
 				Anchor = (AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right)
 			};
@@ -3469,7 +2596,7 @@ namespace ZoneTool
 		private void RefreshPorts()
 		{
 			this.cbPort.Items.Clear();
-			foreach (string item in from x in SerialPort.GetPortNames()
+			foreach (string item in from x in Plat.PortNames()
 			orderby x
 			select x)
 			{
@@ -3491,7 +2618,20 @@ namespace ZoneTool
 			this.RefreshPorts();
 			string text = null;
 			string text2 = null;
-			try
+			if (Plat.IsUnix)
+			{
+				foreach (string dev in Plat.PortNames())
+				{
+					string info = Plat.UsbInfo(dev);
+					this.L("Port " + dev + (info.Length > 0 ? ("  (" + info + ")") : ""));
+					if (text == null && Plat.LooksLikeArduino(info))
+					{
+						text = dev;
+						text2 = info;
+					}
+				}
+			}
+			else try
 			{
 				using (ManagementObjectSearcher managementObjectSearcher = new ManagementObjectSearcher("SELECT Name FROM Win32_PnPEntity WHERE Name LIKE '%(COM%'"))
 				{
@@ -3520,7 +2660,7 @@ namespace ZoneTool
 			}
 			if (text == null)
 			{
-				string[] portNames = SerialPort.GetPortNames();
+				string[] portNames = Plat.PortNames();
 				if (portNames.Length == 1)
 				{
 					text = portNames[0];
@@ -3582,51 +2722,17 @@ namespace ZoneTool
 				else
 				{
 					string text;
-					if (this.Vci())
+					if (this.cbPort.SelectedItem == null)
 					{
-						VciTransport vciTransport = new VciTransport
-						{
-							Log = new Action<string>(this.L)
-						};
-						text = vciTransport.Open(null);
-						this.trans = vciTransport;
+						MessageBox.Show((this.lang == "fi") ? "Valitse sarjaportti." : "Select a serial port.");
+						return;
 					}
-					else if (this.Autocom())
+					ArduinoTransport arduinoTransport = new ArduinoTransport
 					{
-						AutocomTransport autocomTransport = new AutocomTransport
-						{
-							Log = new Action<string>(this.L)
-						};
-						autocomTransport.Open(null);
-						this.trans = autocomTransport;
-						text = autocomTransport.IsOpen ? "" : ((this.lang == "fi") ? "ADP186/Autocom-laitetta ei loytynyt (WinUSB VID_0403&PID_D6DA)." : "ADP186/Autocom device not found (WinUSB VID_0403&PID_D6DA).");
-					}
-					else
-					{
-						if (this.cbPort.SelectedItem == null)
-						{
-							MessageBox.Show((this.lang == "fi") ? "Valitse COM-portti." : "Select a COM port.");
-							return;
-						}
-						if (this.Elm())
-						{
-							Elm327Transport elm327Transport = new Elm327Transport
-							{
-								Log = new Action<string>(this.L)
-							};
-							text = elm327Transport.Open(this.cbPort.SelectedItem.ToString());
-							this.trans = elm327Transport;
-						}
-						else
-						{
-							ArduinoTransport arduinoTransport = new ArduinoTransport
-							{
-								Log = new Action<string>(this.L)
-							};
-							text = arduinoTransport.Open(this.cbPort.SelectedItem.ToString());
-							this.trans = arduinoTransport;
-						}
-					}
+						Log = new Action<string>(this.L)
+					};
+					text = arduinoTransport.Open(this.cbPort.SelectedItem.ToString());
+					this.trans = arduinoTransport;
 					if (text != "")
 					{
 						this.trans = null;
@@ -3636,7 +2742,7 @@ namespace ZoneTool
 					}
 					else
 					{
-						this.lblStatus.Text = this.T("connto") + (this.Vci() ? "Diagbox VCI" : (this.Autocom() ? "ADP186 VCI" : this.cbPort.SelectedItem.ToString()));
+						this.lblStatus.Text = this.T("connto") + this.cbPort.SelectedItem.ToString();
 						this.lblStatus.ForeColor = Theme.Green;
 						this.btnConn.Text = this.T("disc");
 						this.ReadVinToTitle();
@@ -3841,7 +2947,7 @@ namespace ZoneTool
 							this.PopulateModules(present);
 							this.L(((this.lang == "fi") ? "L\u00f6ytyi " : "Found ") + present.Count + ((this.lang == "fi") ? " ohjainlaitetta v\u00e4yl\u00e4lt\u00e4." : " ECUs on the bus."));
 						}
-						this.lblStatus.Text = ((this.trans != null && this.trans.IsOpen) ? (this.T("connto") + (this.Vci() ? "Diagbox VCI" : (this.Demo() ? "Demo" : this.cbPort.SelectedItem))) : this.T("noconn"));
+						this.lblStatus.Text = ((this.trans != null && this.trans.IsOpen) ? (this.T("connto") + (this.Demo() ? "Demo" : this.cbPort.SelectedItem)) : this.T("noconn"));
 						this.lblStatus.ForeColor = ((this.trans != null && this.trans.IsOpen) ? Theme.Green : Theme.Red);
 						if (vinMiss.Count > 0)
 						{
@@ -4177,7 +3283,7 @@ namespace ZoneTool
 						this.btnWrite.Enabled = (this.views.Count > 0);
 						this.busy = false;
 						this.SetButtons(true);
-						this.lblStatus.Text = ((this.trans != null && this.trans.IsOpen) ? (this.T("connto") + (this.Vci() ? "Diagbox VCI" : this.cbPort.SelectedItem)) : this.T("noconn"));
+						this.lblStatus.Text = ((this.trans != null && this.trans.IsOpen) ? (this.T("connto") + this.cbPort.SelectedItem) : this.T("noconn"));
 						this.lblStatus.ForeColor = ((this.trans != null && this.trans.IsOpen) ? Theme.Green : Theme.Red);
 						this.L(string.Concat(new object[]
 						{
@@ -4271,7 +3377,7 @@ namespace ZoneTool
 						this.btnWrite.Enabled = (this.views.Count > 0);
 						this.busy = false;
 						this.SetButtons(true);
-						this.lblStatus.Text = ((this.trans != null && this.trans.IsOpen) ? (this.T("connto") + (this.Vci() ? "Diagbox VCI" : this.cbPort.SelectedItem)) : this.T("noconn"));
+						this.lblStatus.Text = ((this.trans != null && this.trans.IsOpen) ? (this.T("connto") + this.cbPort.SelectedItem) : this.T("noconn"));
 						this.lblStatus.ForeColor = ((this.trans != null && this.trans.IsOpen) ? Theme.Green : Theme.Red);
 						this.L(((this.lang == "fi") ? "Skannaus valmis: " : "Scan done: ") + list.Count + ((this.lang == "fi") ? " zonea l\u00f6ytyi." : " zones found."));
 					}));
@@ -4553,7 +3659,7 @@ namespace ZoneTool
 								Width = 1040,
 								Height = 26,
 								Margin = new Padding(2, 8, 2, 2),
-								Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+								Font = new Font(Plat.UiFont, 9f, FontStyle.Bold),
 								ForeColor = Theme.Cyan,
 								BackColor = Theme.Panel,
 								Padding = new Padding(8, 4, 0, 0),
@@ -4674,26 +3780,26 @@ namespace ZoneTool
 		{
 			if (fi)
 			{
-				return "\u2022  Valitse yhteystapa (Arduino / Diagbox VCI / ELM327) ja portti, paina Yhdist\u00e4.\n" +
+				return "\u2022  Valitse yhteystapa (Arduino) ja sarjaportti, paina Yhdist\u00e4.\n" +
 					"    Tai valitse Demo ja selaa kaikkia ohjainlaitteita ja zoneja ilman autoa.\n\n" +
 					"\u2022  Valitse ohjainlaite (ECU) yl\u00e4reunan pudotusvalikosta.\n\n" +
 					"\u2022  Lue  \u2013  hakee ECU:n kaikki konfiguraatiozonet. Kentt\u00e4 n\u00e4kyy kytkimen\u00e4, pudotusvalikkona\n" +
 					"    tai hex-kentt\u00e4n\u00e4; raaka hex n\u00e4kyy aina my\u00f6s dekoodaamattomille zoneille.\n\n" +
 					"\u2022  Muuta arvot ja paina Kirjoita. Varmuuskopio tehd\u00e4\u00e4n automaattisesti ennen jokaista\n" +
-					"    kirjoitusta (backup\\<VIN>\\<ECU>). Ei-varmistetuista ECU:ista tulee varoitus.\n\n" +
+					"    kirjoitusta (backup/<VIN>/<ECU>). Ei-varmistetuista ECU:ista tulee varoitus.\n\n" +
 					"\u2022  Lue DTC / Tyhjenn\u00e4 DTC k\u00e4sittelee vikakoodit.  Skannaa etsii piilotetut zonet.\n\n" +
-					"\u2022  Ty\u00f6kalut-valikko:  palauta konfiguraatio backupista  tai  aja Diagbox DataRipper.\n\n" +
+					"\u2022  Ty\u00f6kalut-valikko:  palauta konfiguraatio backupista.\n\n" +
 					"\u26a0  K\u00e4yt\u00e4 omalla vastuulla, vain omaan autoosi, vakaalla j\u00e4nnitteell\u00e4.";
 			}
-			return "\u2022  Pick an interface (Arduino / Diagbox VCI / ELM327) and port, then press Connect.\n" +
+			return "\u2022  Pick an interface (Arduino) and serial port, then press Connect.\n" +
 				"    Or pick Demo to browse every ECU and zone without a car.\n\n" +
 				"\u2022  Select an ECU from the drop-down at the top.\n\n" +
 				"\u2022  Read  \u2013  fetches all of the ECU's config zones. A field shows as a toggle, a drop-down\n" +
 				"    or a hex box; the raw hex is always shown, even for zones with no decoded fields.\n\n" +
 				"\u2022  Change the values and press Write. A backup is taken automatically before every\n" +
-				"    write (backup\\<VIN>\\<ECU>). Non-verified ECUs show a warning first.\n\n" +
+				"    write (backup/<VIN>/<ECU>). Non-verified ECUs show a warning first.\n\n" +
 				"\u2022  Read DTC / Clear DTC handle fault codes.  Scan searches for hidden zones.\n\n" +
-				"\u2022  Tools menu:  restore configuration from a backup  or  run the Diagbox DataRipper.\n\n" +
+				"\u2022  Tools menu:  restore configuration from a backup.\n\n" +
 				"\u26a0  Use entirely at your own risk, on a car you own, with a stable power supply.";
 		}
 
@@ -4766,7 +3872,7 @@ namespace ZoneTool
 		// Token: 0x06000090 RID: 144 RVA: 0x0000A090 File Offset: 0x00008290
 		private string SaveBackupRows(Module mod, List<KeyValuePair<string, string>> rows)
 		{
-			string text = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "backup", this.SafeVin(), mod.Id);
+			string text = Path.Combine(Plat.DataDir, "backup", this.SafeVin(), mod.Id);
 			Directory.CreateDirectory(text);
 			string text2 = Path.Combine(text, DateTime.Now.ToString("yyyy-MM-dd_HHmmss") + ".csv");
 			StringBuilder stringBuilder = new StringBuilder();
@@ -4876,7 +3982,7 @@ namespace ZoneTool
 		{
 			try
 			{
-				string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "logs");
+				string dir = Path.Combine(Plat.DataDir, "logs");
 				Directory.CreateDirectory(dir);
 				string path = Path.Combine(dir, "changelog_" + this.SafeVin() + ".csv");
 				bool header = !File.Exists(path);
@@ -5023,7 +4129,7 @@ namespace ZoneTool
 			string file;
 			using (OpenFileDialog ofd = new OpenFileDialog())
 			{
-				string bdir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "backup");
+				string bdir = Path.Combine(Plat.DataDir, "backup");
 				if (Directory.Exists(bdir)) { ofd.InitialDirectory = bdir; }
 				ofd.Filter = "Backup CSV|*.csv|All files|*.*";
 				if (ofd.ShowDialog(this) != DialogResult.OK) { return; }
@@ -5393,7 +4499,7 @@ namespace ZoneTool
 					string fileName;
 					using (OpenFileDialog openFileDialog = new OpenFileDialog())
 					{
-						string text = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "backup");
+						string text = Path.Combine(Plat.DataDir, "backup");
 						if (Directory.Exists(text))
 						{
 							openFileDialog.InitialDirectory = text;
@@ -5641,7 +4747,7 @@ namespace ZoneTool
 									{
 										this.busy = false;
 										this.SetButtons(true);
-										this.lblStatus.Text = ((this.trans != null && this.trans.IsOpen) ? (this.T("connto") + (this.Vci() ? "Diagbox VCI" : this.cbPort.SelectedItem)) : this.T("noconn"));
+										this.lblStatus.Text = ((this.trans != null && this.trans.IsOpen) ? (this.T("connto") + this.cbPort.SelectedItem) : this.T("noconn"));
 										this.lblStatus.ForeColor = ((this.trans != null && this.trans.IsOpen) ? Theme.Green : Theme.Red);
 										this.views = new List<ZoneView>();
 										this.Render();
@@ -5667,107 +4773,6 @@ namespace ZoneTool
 					}
 				}
 			}
-		}
-
-		// Token: 0x06000094 RID: 148 RVA: 0x0000BA04 File Offset: 0x00009C04
-		private void DiagboxRip()
-		{
-			string text = "C:\\AWRoot";
-			string path = Path.Combine(text, "dtrd\\comm\\XMLTLCD");
-			if (!Directory.Exists(text))
-			{
-				MessageBox.Show((this.lang == "fi") ? "Ei Diagbox-asennusta (C:\\AWRoot puuttuu)." : "No Diagbox installation (C:\\AWRoot not found).");
-			}
-			else if (!Directory.Exists(path))
-			{
-				MessageBox.Show((this.lang == "fi") ? "Diagbox l\u00f6ytyi, mutta telekoodausdataa ei (XMLTLCD puuttuu)." : "Diagbox found, but no telecoding data (XMLTLCD missing).");
-			}
-			else
-			{
-				try
-				{
-					Dictionary<string, string> dictionary = new Dictionary<string, string>();
-					int num = 0;
-					int num2 = 0;
-					foreach (string path2 in Directory.GetFiles(path, "A51_*.xml"))
-					{
-						num++;
-						string key = Path.GetFileNameWithoutExtension(path2).Substring(4);
-						List<string> list = new List<string>();
-						foreach (object obj in Regex.Matches(File.ReadAllText(path2), "TlcdParameter[^>]*Name=\"([^\"]+)\""))
-						{
-							Match match = (Match)obj;
-							string value = match.Groups[1].Value;
-							if (value.Length > 0 && !list.Contains(value))
-							{
-								list.Add(value);
-							}
-						}
-						num2 += list.Count;
-						if (list.Count > 0)
-						{
-							dictionary[key] = string.Join("; ", list.GetRange(0, Math.Min(list.Count, 150)));
-						}
-					}
-					StringBuilder stringBuilder = new StringBuilder();
-					stringBuilder.Append("{\"zones\":{");
-					bool flag = true;
-					foreach (KeyValuePair<string, string> keyValuePair in dictionary)
-					{
-						if (!flag)
-						{
-							stringBuilder.Append(",");
-						}
-						flag = false;
-						stringBuilder.Append(string.Concat(new string[]
-						{
-							"\"",
-							MainForm.JsEsc(keyValuePair.Key),
-							"\":\"",
-							MainForm.JsEsc(keyValuePair.Value),
-							"\""
-						}));
-					}
-					stringBuilder.Append("}}");
-					string path3 = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "diagbox_overlay.json");
-					File.WriteAllText(path3, stringBuilder.ToString(), new UTF8Encoding(false));
-					Data.LoadOverlay(path3);
-					this.L(string.Concat(new object[]
-					{
-						(this.lang == "fi") ? "Diagbox-rippaus: " : "Diagbox rip: ",
-						num,
-						(this.lang == "fi") ? " ECU, " : " ECUs, ",
-						num2,
-						" params -> diagbox_overlay.json"
-					}));
-					MessageBox.Show((this.lang == "fi") ? string.Concat(new object[]
-					{
-						"Rippaus valmis.\n",
-						num,
-						" ECU-tiedostoa, ",
-						num2,
-						" telekoodausparametria luettu Diagboxista.\n\nDTC-selitteet (5717 koodia) tulevat jo avoimesta dtc.json:sta.\nHUOM: ripattu data on paikallista (Diagbox-omaa) - ei julkaista."
-					}) : string.Concat(new object[]
-					{
-						"Rip done.\n",
-						num,
-						" ECU files, ",
-						num2,
-						" telecoding params read from Diagbox.\n\nDTC descriptions (5717 codes) already come from open dtc.json.\nNote: ripped data is local (Diagbox-proprietary) - not published."
-					}), "Diagbox DataRipper", MessageBoxButtons.OK, MessageBoxIcon.Asterisk);
-					this.Render();
-				}
-				catch (Exception ex)
-				{
-					MessageBox.Show("Rip: " + ex.Message);
-				}
-			}
-		}
-
-		// Token: 0x06000095 RID: 149 RVA: 0x0000BE54 File Offset: 0x0000A054
-		private static string JsEsc(string s)
-		{
-			return (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", " ").Replace("\n", " ").Replace("\t", " ");
 		}
 
 		// Token: 0x06000096 RID: 150 RVA: 0x0000BEBC File Offset: 0x0000A0BC
@@ -5882,7 +4887,7 @@ int num = r.IndexOf("5902");
     string fileName;
     using (OpenFileDialog ofd = new OpenFileDialog())
     {
-        string bdir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "backup");
+        string bdir = Path.Combine(Plat.DataDir, "backup");
         if (Directory.Exists(bdir)) { ofd.InitialDirectory = bdir; }
         ofd.Filter = "Backup CSV|*.csv|All files|*.*";
         if (ofd.ShowDialog(this) != DialogResult.OK) { return; }
@@ -6137,7 +5142,7 @@ int num = r.IndexOf("5902");
 			string fa; string fb;
 			using (OpenFileDialog o1 = new OpenFileDialog())
 			{
-				string bdir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "backup"); if (Directory.Exists(bdir)) { o1.InitialDirectory = bdir; }
+				string bdir = Path.Combine(Plat.DataDir, "backup"); if (Directory.Exists(bdir)) { o1.InitialDirectory = bdir; }
 				o1.Title = fi ? "Valitse 1. varmuuskopio (vanha)" : "Select 1st backup (old)"; o1.Filter = "Backup CSV|*.csv|All files|*.*";
 				if (o1.ShowDialog(this) != DialogResult.OK) { return; }
 				fa = o1.FileName;
@@ -6289,10 +5294,12 @@ int num = r.IndexOf("5902");
 			public DBFlowPanel() { this.DoubleBuffered = true; }
 			public void BeginUpdate()
 			{
+				if (Plat.IsUnix) { this.SuspendLayout(); return; }
 				if (this.IsHandleCreated) { SendMessage(this.Handle, WM_SETREDRAW, false, 0); }
 			}
 			public void EndUpdate()
 			{
+				if (Plat.IsUnix) { this.ResumeLayout(true); this.Invalidate(true); return; }
 				if (this.IsHandleCreated) { SendMessage(this.Handle, WM_SETREDRAW, true, 0); }
 				this.Invalidate(true);
 			}
@@ -6394,13 +5401,11 @@ int num = r.IndexOf("5902");
 		private ToolStripMenuItem menuRestore;
 
 		// Token: 0x04000061 RID: 97
-		private ToolStripMenuItem menuRip;
 
 		private ToolStripMenuItem menuClassic;
 
 		private ToolStripMenuItem menuMapped;
 
-		private ToolStripMenuItem menuKline;
 
 			private ToolStripMenuItem menuView;
 
@@ -6718,11 +5723,11 @@ int num = r.IndexOf("5902");
 		{
 			if (Data.Can2004.Count == 0)
 			{
-				Data.LoadCan2004(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "can2004-zones.json"));
+				Data.LoadCan2004(Plat.Res("can2004-zones.json"));
 			}
 			if (Data.Can2004.Count == 0)
 			{
-				MessageBox.Show((this.lang == "fi") ? "CAN2004-dataa ei loytynyt (can2004-zones.json puuttuu).\nRippaa se ensin omasta Diagboxista." : "No CAN2004 data (can2004-zones.json missing).\nRip it from your Diagbox first.");
+				MessageBox.Show((this.lang == "fi") ? "CAN2004-dataa ei loytynyt (can2004-zones.json puuttuu).\nKopioi se kansioon " + Plat.DataDir + "." : "No CAN2004 data (can2004-zones.json missing).\nCopy it into " + Plat.DataDir + ".");
 				return;
 			}
 			List<string[]> models = Can2004Models();
@@ -6811,255 +5816,65 @@ int num = r.IndexOf("5902");
 				}
 			}
 		}
-
-		private int DiagboxRipCan2004(string awroot)
-		{
-			string xmlDir = Path.Combine(awroot, "dtrd\\comm\\XMLTLCD");
-			if (!Directory.Exists(xmlDir))
-			{
-				return -1;
-			}
-			string[][] plats = new string[][]
-			{
-				new string[] { "D2", "Peugeot 407" }, new string[] { "B5", "Citroen C4 I" },
-				new string[] { "A7", "Peugeot 207" }, new string[] { "T6", "Peugeot 307" },
-				new string[] { "T84", "Peugeot 3008/5008 I" }, new string[] { "X7", "Citroen C5 II" },
-				new string[] { "B9", "Peugeot Partner / Citroen Berlingo II" }, new string[] { "G9", "Peugeot Expert / Citroen Jumpy II" },
-				new string[] { "X6", "Citroen C6" }, new string[] { "Z9", "Peugeot Bipper / Citroen Nemo" },
-				new string[] { "A58", "Peugeot 301 / Citroen C-Elysee" }, new string[] { "LA", "Citroen C4 Picasso I" }
-			};
-			Regex rDef = new Regex("<TlcdParameterDef[^>]*Name=\"(CFG_[^\"]+)\"[^>]*>(.*?)</TlcdParameterDef>", RegexOptions.Singleline);
-			Regex rLid = new Regex("Name=\"LID([0-9A-Fa-f]{2})_(\\d+)_([0-9A-Fa-f]{1,2})\"");
-			Regex rPfx = new Regex("^CFG_[A-Z0-9]+_BSI_");
-			Regex rSfx = new Regex("_\\d+$");
-			StringBuilder root = new StringBuilder();
-			root.Append("{\"platforms\":{");
-			bool firstP = true;
-			int platCount = 0;
-			int fieldCount = 0;
-			foreach (string[] pc in plats)
-			{
-				string path = Path.Combine(xmlDir, pc[0] + "_BSI.xml");
-				if (!File.Exists(path))
-				{
-					continue;
-				}
-				string txt = File.ReadAllText(path);
-				Dictionary<string, List<string>> zones = new Dictionary<string, List<string>>();
-				List<string> zorder = new List<string>();
-				foreach (Match dm in rDef.Matches(txt))
-				{
-					string cfg = dm.Groups[1].Value;
-					string body = dm.Groups[2].Value;
-					string zone = null;
-					int pos = -1;
-					bool bad = false;
-					List<int> vals = new List<int>();
-					foreach (Match lm in rLid.Matches(body))
-					{
-						string z = lm.Groups[1].Value.ToUpper();
-						int p = int.Parse(lm.Groups[2].Value);
-						int v = Convert.ToInt32(lm.Groups[3].Value, 16);
-						if (zone == null)
-						{
-							zone = z;
-							pos = p;
-						}
-						if (z != zone || p != pos)
-						{
-							bad = true;
-							break;
-						}
-						if (!vals.Contains(v))
-						{
-							vals.Add(v);
-						}
-					}
-					if (bad || zone == null || vals.Count < 1 || pos < 0 || pos > 255)
-					{
-						continue;
-					}
-					int mask = 0;
-					foreach (int v in vals)
-					{
-						mask |= v;
-					}
-					if (mask == 0)
-					{
-						mask = 255;
-					}
-					vals.Sort();
-					bool binary = (vals.Count == 2 && vals.Contains(0) && mask == 1);
-					string lab = rSfx.Replace(rPfx.Replace(cfg, ""), "").Replace("_", " ").Trim();
-					StringBuilder opts = new StringBuilder();
-					for (int i = 0; i < vals.Count; i++)
-					{
-						string lbl = binary ? ((vals[i] == 0) ? "Pois / Off" : "Paalla / On") : ("0x" + vals[i].ToString("X2"));
-						if (i > 0)
-						{
-							opts.Append(",");
-						}
-						opts.Append("{\"en\":\"" + MainForm.JsEsc(lbl) + "\",\"fi\":\"" + MainForm.JsEsc(lbl) + "\",\"val\":\"" + vals[i].ToString("X2") + "\"}");
-					}
-					string fld = "{\"en\":\"" + MainForm.JsEsc(lab) + "\",\"fi\":\"" + MainForm.JsEsc(lab) + "\",\"byteStart\":" + pos + ",\"mask\":\"" + mask.ToString("X2") + "\",\"type\":\"" + (binary ? "bool" : "enum") + "\",\"options\":[" + opts.ToString() + "]}";
-					if (!zones.ContainsKey(zone))
-					{
-						zones[zone] = new List<string>();
-						zorder.Add(zone);
-					}
-					zones[zone].Add(fld);
-					fieldCount++;
-				}
-				if (zorder.Count == 0)
-				{
-					continue;
-				}
-				zorder.Sort();
-				if (!firstP)
-				{
-					root.Append(",");
-				}
-				firstP = false;
-				root.Append("\"" + pc[0] + "\":{\"car\":\"" + MainForm.JsEsc(pc[1]) + "\",\"bus\":\"CAN2004-KWP\",\"zones\":[");
-				for (int zi = 0; zi < zorder.Count; zi++)
-				{
-					string z = zorder[zi];
-					if (zi > 0)
-					{
-						root.Append(",");
-					}
-					root.Append("{\"id\":\"" + z + "\",\"name\":\"Telecoding " + z + "\",\"read\":\"21" + z + "\",\"write\":\"3B" + z + "\",\"fields\":[" + string.Join(",", zones[z].ToArray()) + "]}");
-				}
-				root.Append("]}");
-				platCount++;
-			}
-			root.Append("}}");
-			string outp = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "can2004-zones.json");
-			File.WriteAllText(outp, root.ToString(), new UTF8Encoding(false));
-			Data.Can2004.Clear();
-			Data.Can2004Car.Clear();
-			Data.LoadCan2004(outp);
-			this.L(string.Concat(new object[] { "CAN2004 rip: ", platCount, " plattaria, ", fieldCount, " kenttaa -> can2004-zones.json" }));
-			return platCount;
-		}
-
-		private int DiagboxRipDtc(string awroot)
-		{
-			string fbDir = Path.Combine(awroot, "bin\\lib\\firebird250");
-			string gpc = Path.Combine(awroot, "dtrd\\comm\\data\\GPC.FDB");
-			string transDir = Path.Combine(awroot, "dtrd\\trans");
-			if (!File.Exists(gpc) || !Directory.Exists(fbDir) || !File.Exists(Path.Combine(fbDir, "fbclient.dll")))
-			{
-				this.L("DTC rip: GPC.FDB / fbclient.dll puuttuu.");
-				return -1;
-			}
-			string du8 = Path.Combine(transDir, (this.lang == "fi") ? "POLUXDATAfi_FI.DU8" : "POLUXDATAen_GB.DU8");
-			if (!File.Exists(du8))
-			{
-				du8 = Path.Combine(transDir, "POLUXDATAen_GB.DU8");
-			}
-			Du8 res = new Du8(du8);
-			if (!res.Ok)
-			{
-				this.L("DTC rip: POLUXDATA .DU8 ei auennut (" + du8 + ").");
-				return -2;
-			}
-			List<string[]> rows = DiagboxDb.Query(fbDir, gpc, "SELECT CAST(DTCNAME AS VARCHAR(16)), CAST(DTCLABEL AS VARCHAR(40)) FROM DTC");
-			Dictionary<string, string> map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-			Regex tok = new Regex("@P(\\d+)-POLUXDATA");
-			foreach (string[] r in rows)
-			{
-				if (r.Length < 2)
-				{
-					continue;
-				}
-				string name = (r[0] ?? "").Trim();
-				if (name.Length < 2 || map.ContainsKey(name))
-				{
-					continue;
-				}
-				Match m = tok.Match(r[1] ?? "");
-				if (!m.Success)
-				{
-					continue;
-				}
-				int pnum;
-				if (!int.TryParse(m.Groups[1].Value, out pnum))
-				{
-					continue;
-				}
-				string desc = res.Resolve(pnum);
-				if (!string.IsNullOrEmpty(desc))
-				{
-					map[name] = desc;
-				}
-			}
-			int added = 0;
-			StringBuilder sb = new StringBuilder();
-			sb.Append("{\"dtc\":{");
-			bool first = true;
-			foreach (KeyValuePair<string, string> kv in map)
-			{
-				if (!Data.Dtc.ContainsKey(kv.Key))
-				{
-					Data.Dtc[kv.Key] = kv.Value;
-					added++;
-				}
-				if (!first)
-				{
-					sb.Append(",");
-				}
-				first = false;
-				sb.Append("\"" + MainForm.JsEsc(kv.Key) + "\":\"" + MainForm.JsEsc(kv.Value) + "\"");
-			}
-			sb.Append("}}");
-			try
-			{
-				File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "diagbox_dtc_ripped.json"), sb.ToString(), new UTF8Encoding(false));
-			}
-			catch
-			{
-			}
-			this.L(string.Concat(new object[] { "DTC rip: ", map.Count, " koodia resolvoitu, ", added, " uutta lisatty (loput olivat jo avoimessa dtc.json:ssa)." }));
-			return map.Count;
-		}
 	}
 	// Token: 0x02000016 RID: 22
 	internal static class Program
 	{
 		// Token: 0x060000AD RID: 173 RVA: 0x0000C4C8 File Offset: 0x0000A6C8
 		[STAThread]
-		private static void Main()
+		private static int Main(string[] args)
 		{
+			bool smoke = args != null && args.Contains("--smoke-test");
 			Application.EnableVisualStyles(); Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException); Application.ThreadException += delegate(object s, System.Threading.ThreadExceptionEventArgs e) { MessageBox.Show(e.Exception.ToString(), "Virhe"); };
 			Application.SetCompatibleTextRenderingDefault(false);
 			try
 			{
-				Data.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "zones.json"));
+				Data.Load(Plat.Res("zones.json"));
 			}
 			catch (Exception ex)
 			{
+				if (smoke) { Console.Error.WriteLine("SMOKE FAIL zones.json: " + ex); return 2; }
 				MessageBox.Show("zones.json: " + ex.Message, "Stellantis Config Messer", MessageBoxButtons.OK, MessageBoxIcon.Hand);
-				return;
+				return 1;
 			}
 			try
 			{
-				Data.LoadDtc(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "dtc.json"));
+				Data.LoadDtc(Plat.Res("dtc.json"));
 			}
 			catch
 			{
 			}
 			try
 			{
-				Data.LoadOverlay(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "diagbox_overlay.json"));
-				Data.LoadCan2004(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "can2004-zones.json"));
-				Data.LoadCan2004(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "bsi-open-zones.json"));
-				Data.LoadMappedParams(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "bsi-mapped-params.json"));
+				Data.LoadOverlay(Plat.Res("diagbox_overlay.json"));
+				Data.LoadCan2004(Plat.Res("can2004-zones.json"));
+				Data.LoadCan2004(Plat.Res("bsi-open-zones.json"));
+				Data.LoadMappedParams(Plat.Res("bsi-mapped-params.json"));
 			}
 			catch
 			{
+			}
+			if (smoke)
+			{
+				// CI check: build the whole UI on a (virtual) X display, show it briefly, exit.
+				try
+				{
+					MainForm f = new MainForm();
+					System.Windows.Forms.Timer t = new System.Windows.Forms.Timer { Interval = 3000 };
+					t.Tick += delegate { t.Stop(); f.Close(); };
+					f.Shown += delegate { t.Start(); };
+					Application.Run(f);
+					Console.WriteLine("SMOKE OK modules=" + Data.Modules.Count + " ports=" + string.Join(",", Plat.PortNames()) + " data=" + Plat.DataDir);
+					return 0;
+				}
+				catch (Exception ex2)
+				{
+					Console.Error.WriteLine("SMOKE FAIL " + ex2);
+					return 3;
+				}
 			}
 			Application.Run(new MainForm());
+			return 0;
 		}
 	}
 }
