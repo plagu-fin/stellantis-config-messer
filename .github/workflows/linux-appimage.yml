@@ -2,7 +2,7 @@ name: Linux AppImage
 
 on:
   push:
-    branches: [ main, linux ]
+    branches: [ main ]
     tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
@@ -11,16 +11,18 @@ permissions:
   contents: write
 
 jobs:
-  appimage:
+  build:
     runs-on: ubuntu-latest
     # Build inside Ubuntu 22.04 so the AppImage runs on glibc >= 2.35 distros.
     container: ubuntu:22.04
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Install Mono toolchain
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates git wget file xvfb xauth fonts-dejavu-core mono-devel libgdiplus \
+            ca-certificates git wget file mono-devel libgdiplus \
             libmono-system-windows-forms4.0-cil libmono-system-web-extensions4.0-cil \
             libmono-system-management4.0-cil
           mono --version | head -1
@@ -38,23 +40,53 @@ jobs:
           VERSION: ${{ steps.ver.outputs.version }}
         run: packaging/build-appimage.sh
 
-      - name: Smoke test (AppImage starts and builds the UI under Xvfb)
-        run: |
-          f=$(ls build/StellantisConfigMesser-*.AppImage)
-          file "$f"
-          export HOME=$(mktemp -d)
-          APPIMAGE_EXTRACT_AND_RUN=1 timeout 120 xvfb-run -a "$f" --smoke-test
-
       - uses: actions/upload-artifact@v4
         with:
-          name: StellantisConfigMesser-${{ steps.ver.outputs.version }}-linux
-          path: |
-            build/StellantisConfigMesser-*.AppImage
-            build/StellantisConfigMesser.exe
+          name: appimage
+          path: build/StellantisConfigMesser-*.AppImage
 
-      - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  # Run the AppImage on clean systems WITHOUT Mono installed, in a Finnish desktop locale,
+  # so anything missing from the bundle fails here instead of on the user's machine.
+  smoke:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ 'ubuntu:22.04', 'ubuntu:24.04', 'debian:12' ]
+    container: ${{ matrix.image }}
+    steps:
+      - name: Minimal desktop runtime (X11 + fonts only, no Mono)
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            xvfb xauth fonts-dejavu-core libfontconfig1 libfreetype6 libx11-6 libxext6 libxrender1 locales
+          sed -i 's/^# *fi_FI.UTF-8/fi_FI.UTF-8/' /etc/locale.gen && locale-gen
+          ! command -v mono
+      - uses: actions/download-artifact@v4
         with:
-          files: build/StellantisConfigMesser-*.AppImage
+          name: appimage
+      - name: Start the app under Xvfb
+        env:
+          LANG: fi_FI.UTF-8
+          LC_ALL: fi_FI.UTF-8
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          f=$(ls StellantisConfigMesser-*.AppImage); chmod +x "$f"
+          export HOME=$(mktemp -d)
+          timeout 120 xvfb-run -a "./$f" --smoke-test 2>&1 | tee smoke.log
+          grep -q "SMOKE OK" smoke.log
+
+  release:
+    needs: [ build, smoke ]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: appimage
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: StellantisConfigMesser-*.AppImage
           body_path: packaging/RELEASE_NOTES.md

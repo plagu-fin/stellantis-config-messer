@@ -17,8 +17,12 @@ mkdir -p "$APPDIR/usr/lib/$APP" "$APPDIR/usr/lib/native" "$APPDIR/usr/share/appl
          "$APPDIR/usr/share/icons/hicolor/scalable/apps"
 
 # 1) Single native executable: mono runtime + every referenced assembly + mono config.
+# The stock config maps native libs to "$mono_libdir/lib*.so"; inside a bundle $mono_libdir
+# is empty (-> "/libmono-native.so"), so drop the prefix and let dlopen find them through
+# LD_LIBRARY_PATH (usr/lib/native, set by AppRun).
+sed 's#\$mono_libdir/##g' /etc/mono/config > build/mono-config
 mkbundle --simple --deps -L /usr/lib/mono/4.5 \
-  --machine-config /etc/mono/4.5/machine.config --config /etc/mono/config \
+  --machine-config /etc/mono/4.5/machine.config --config build/mono-config \
   -o "$APPDIR/usr/lib/$APP/StellantisConfigMesser" build/StellantisConfigMesser.exe
 chmod +x "$APPDIR/usr/lib/$APP/StellantisConfigMesser"
 cp build/*.json "$APPDIR/usr/lib/$APP/"
@@ -34,6 +38,10 @@ MPH="$(find_lib libMonoPosixHelper.so || true)"
 [ -n "$GDIP" ] && [ -n "$MPH" ] || { echo "libgdiplus / libMonoPosixHelper not found"; exit 1; }
 cp -L "$GDIP" "$APPDIR/usr/lib/native/libgdiplus.so.0"
 cp -L "$MPH" "$APPDIR/usr/lib/native/libMonoPosixHelper.so"
+# System.Native (File.Exists etc. in Mono's corefx code) lives in libmono-native.so.
+MN="$(ls /usr/lib/libmono-native.so /usr/lib/*/libmono-native.so /usr/lib/libmono-native.so.0 2>/dev/null | head -1)"
+[ -n "$MN" ] || { echo "libmono-native.so not found"; exit 1; }
+cp -L "$MN" "$APPDIR/usr/lib/native/libmono-native.so"
 
 # AppImage excludelist essentials: never bundle glibc, X11/GL, fontconfig/freetype.
 EXCLUDE='^(ld-linux|libc|libm|libdl|libpthread|librt|libresolv|libutil|libnsl|libgcc_s|libstdc\+\+|libX[a-zA-Z0-9]*|libxcb[a-z0-9-]*|libGL[A-Za-z]*|libEGL|libdrm|libfontconfig|libfreetype|libz|libexpat|libuuid|libharfbuzz|libgobject-2\.0|libglib-2\.0|libgio-2\.0|libgmodule-2\.0|libgthread-2\.0|libffi|libpcre[0-9]*|libbsd|libmd|libselinux|libmount|libblkid)\.so'
@@ -47,6 +55,7 @@ copy_deps() {
 }
 copy_deps "$APPDIR/usr/lib/native/libgdiplus.so.0"
 copy_deps "$APPDIR/usr/lib/native/libMonoPosixHelper.so"
+copy_deps "$APPDIR/usr/lib/native/libmono-native.so"
 copy_deps "$APPDIR/usr/lib/$APP/StellantisConfigMesser"
 echo "Bundled native libs:"; ls -1 "$APPDIR/usr/lib/native"
 
