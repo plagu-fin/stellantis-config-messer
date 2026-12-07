@@ -34,12 +34,12 @@ cp build/*.json "$APPDIR/usr/lib/$APP/"
 find_lib() { ldconfig -p | awk -v n="$1" '$1==n {print $NF; exit}'; }
 GDIP="$(find_lib libgdiplus.so.0)"
 MPH="$(find_lib libMonoPosixHelper.so || true)"
-[ -n "$MPH" ] || MPH="$(ls /usr/lib/libMonoPosixHelper.so /usr/lib/*/libMonoPosixHelper.so 2>/dev/null | head -1)"
+[ -n "$MPH" ] || MPH="$(find /usr/lib -name 'libMonoPosixHelper.so*' 2>/dev/null | sort | head -1 || true)"
 [ -n "$GDIP" ] && [ -n "$MPH" ] || { echo "libgdiplus / libMonoPosixHelper not found"; exit 1; }
 cp -L "$GDIP" "$APPDIR/usr/lib/native/libgdiplus.so.0"
 cp -L "$MPH" "$APPDIR/usr/lib/native/libMonoPosixHelper.so"
 # System.Native (File.Exists etc. in Mono's corefx code) lives in libmono-native.so.
-MN="$(ls /usr/lib/libmono-native.so /usr/lib/*/libmono-native.so /usr/lib/libmono-native.so.0 2>/dev/null | head -1)"
+MN="$(find /usr/lib -name 'libmono-native.so*' \( -type f -o -type l \) 2>/dev/null | sort | head -1 || true)"
 [ -n "$MN" ] || { echo "libmono-native.so not found"; exit 1; }
 cp -L "$MN" "$APPDIR/usr/lib/native/libmono-native.so"
 
