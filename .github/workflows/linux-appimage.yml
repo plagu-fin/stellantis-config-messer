@@ -56,11 +56,12 @@ jobs:
         image: [ 'ubuntu:22.04', 'ubuntu:24.04', 'debian:12' ]
     container: ${{ matrix.image }}
     steps:
-      - name: Minimal desktop runtime (X11 + fonts only, no Mono)
+      - name: Minimal desktop base (what every Linux desktop has; no Mono)
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            xvfb xauth fonts-dejavu-core libfontconfig1 libfreetype6 libx11-6 libxext6 libxrender1 locales
+            xvfb xauth fonts-dejavu-core libfontconfig1 libfreetype6 libx11-6 libxext6 libxrender1 locales \
+            libglib2.0-0 libharfbuzz0b libexpat1 libuuid1 libxcb1 zlib1g libbsd0
           sed -i 's/^# *fi_FI.UTF-8/fi_FI.UTF-8/' /etc/locale.gen && locale-gen
           ! command -v mono
       - uses: actions/download-artifact@v4
@@ -75,7 +76,12 @@ jobs:
           f=$(ls StellantisConfigMesser-*.AppImage); chmod +x "$f"
           export HOME=$(mktemp -d)
           timeout 120 xvfb-run -a "./$f" --smoke-test 2>&1 | tee smoke.log
-          grep -q "SMOKE OK" smoke.log
+          if ! grep -q "SMOKE OK" smoke.log; then
+            "./$f" --appimage-extract >/dev/null
+            echo "--- missing native deps:"
+            for l in squashfs-root/usr/lib/native/*.so*; do LD_LIBRARY_PATH=squashfs-root/usr/lib/native ldd "$l" | grep "not found" | sed "s|^|$(basename $l): |"; done
+            exit 1
+          fi
 
   release:
     needs: [ build, smoke ]
