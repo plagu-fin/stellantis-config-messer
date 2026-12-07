@@ -61,7 +61,7 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             xvfb xauth fonts-dejavu-core libfontconfig1 libfreetype6 libx11-6 libxext6 libxrender1 locales \
-            libglib2.0-0 libharfbuzz0b libexpat1 libuuid1 libxcb1 zlib1g libbsd0
+            libglib2.0-0 libharfbuzz0b libexpat1 libuuid1 libxcb1 libxcb-render0 libxcb-shm0 zlib1g libbsd0
           sed -i 's/^# *fi_FI.UTF-8/fi_FI.UTF-8/' /etc/locale.gen && locale-gen
           ! command -v mono
       - uses: actions/download-artifact@v4
