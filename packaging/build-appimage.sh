@@ -36,7 +36,7 @@ cp -L "$GDIP" "$APPDIR/usr/lib/native/libgdiplus.so.0"
 cp -L "$MPH" "$APPDIR/usr/lib/native/libMonoPosixHelper.so"
 
 # AppImage excludelist essentials: never bundle glibc, X11/GL, fontconfig/freetype.
-EXCLUDE='^(ld-linux|libc|libm|libdl|libpthread|librt|libresolv|libutil|libnsl|libgcc_s|libstdc\+\+|libX[a-zA-Z0-9]*|libxcb[a-z0-9-]*|libGL[A-Za-z]*|libEGL|libdrm|libfontconfig|libfreetype|libz|libexpat|libuuid|libharfbuzz|libgobject-2|libglib-2|libgio-2|libgmodule-2|libgthread-2|libffi|libpcre[0-9]*|libbsd|libmd|libselinux|libmount|libblkid)\.so'
+EXCLUDE='^(ld-linux|libc|libm|libdl|libpthread|librt|libresolv|libutil|libnsl|libgcc_s|libstdc\+\+|libX[a-zA-Z0-9]*|libxcb[a-z0-9-]*|libGL[A-Za-z]*|libEGL|libdrm|libfontconfig|libfreetype|libz|libexpat|libuuid|libharfbuzz|libgobject-2\.0|libglib-2\.0|libgio-2\.0|libgmodule-2\.0|libgthread-2\.0|libffi|libpcre[0-9]*|libbsd|libmd|libselinux|libmount|libblkid)\.so'
 copy_deps() {
   ldd "$1" | awk '/=> \//{print $1" "$3}' | while read -r name path; do
     if [[ "$name" =~ $EXCLUDE ]]; then continue; fi
@@ -55,7 +55,7 @@ cp packaging/$APP.desktop "$APPDIR/usr/share/applications/"
 cp packaging/$APP.desktop "$APPDIR/"
 cp packaging/$APP.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/"
 cp packaging/$APP.svg "$APPDIR/"
-ln -sf $APP.svg "$APPDIR/.DirIcon"
+cp packaging/$APP.svg "$APPDIR/.DirIcon"
 cp packaging/AppRun "$APPDIR/AppRun"; chmod +x "$APPDIR/AppRun"
 
 # 4) Pack.
