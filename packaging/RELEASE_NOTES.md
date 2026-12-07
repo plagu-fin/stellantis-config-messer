@@ -1,5 +1,7 @@
 ## Stellantis Config Messer for Linux (AppImage)
 
+**v2.0.1 fixes the v2.0.0 AppImage, which crashed on start** (`DllNotFoundException: /libmono-native.so`). The AppImage is now tested on clean Ubuntu 22.04, Ubuntu 24.04 and Debian 12 systems, without Mono, before every release.
+
 First Linux release. A single self-contained AppImage with the Mono runtime bundled, so
 nothing else needs installing.
 
