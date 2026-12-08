@@ -1,4 +1,4 @@
-# Stellantis Config Messer (Linux)
+# Stellantis Config Messer
 
 A Windows / Linux app for reading and writing (telecoding) configuration **zones** on
 PSA/Stellantis ECUs (Peugeot, Citroën, DS, Opel on the PSA platform), Diagbox-style —
