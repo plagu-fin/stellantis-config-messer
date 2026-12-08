@@ -7,6 +7,7 @@ with human-readable field names, toggles and drop-downs instead of raw hex.
 It talks to the car over the diagnostic CAN bus through a cheap **Arduino + MCP2515** cable
 running the [ludwig-v/arduino-psa-diag](https://github.com/ludwig-v/arduino-psa-diag)
 firmware, or runs in **Demo** mode (browse every ECU and zone with no car attached).
+Windows version also supports diagbox vci, uses VCIACCESS.dll and proper drivers
 
 > **Linux port:** the Diagbox / Evolution XS VCI, ADP186/Autocom, J2534 and ELM327 interfaces
 > and the K-line tool were removed — the VCIs only work through Windows driver DLLs
